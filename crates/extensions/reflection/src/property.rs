@@ -15,7 +15,7 @@ use phera_extension_api::{
 use crate::class::NAME_PROPERTY;
 use crate::member::{
     ACCESS, CLASS_ARGUMENT, CLASS_PROPERTY, accessible, attributes, construct, data, declaring,
-    doc, has_modifier, reflected,
+    doc_comment, reflected,
 };
 use crate::{UNCLONEABLE, engine};
 
@@ -78,32 +78,42 @@ pub(crate) fn register(registry: &mut Registry) {
                 getter!("isPublic", |m: &Rc<MemberInfo>| Value::Bool(
                     m.modifiers & 1 != 0
                 )),
-                MethodEntry::public("isProtected", &[], |_, o, _| has_modifier(o, 2)),
-                MethodEntry::public("isPrivate", &[], |_, o, _| has_modifier(o, 4)),
-                MethodEntry::public("isStatic", &[], |_, o, _| has_modifier(o, 16)),
-                MethodEntry::public("isFinal", &[], |_, o, _| has_modifier(o, 32))
-                    .returning("bool"),
-                MethodEntry::public("isAbstract", &[], |_, o, _| has_modifier(o, 64))
-                    .returning("bool"),
+                getter!("isProtected", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 2 != 0
+                )),
+                getter!("isPrivate", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 4 != 0
+                )),
+                getter!("isStatic", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 16 != 0
+                )),
+                getter!("isFinal", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 32 != 0
+                ))
+                .returning("bool"),
+                getter!("isAbstract", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 64 != 0
+                ))
+                .returning("bool"),
                 getter!("isReadOnly", |m: &Rc<MemberInfo>| Value::Bool(
                     m.modifiers & 128 != 0
                 )),
-                MethodEntry::public("isVirtual", &[], |_, o, _| has_modifier(o, 512))
-                    .returning("bool"),
-                MethodEntry::public("isProtectedSet", &[], |_, o, _| has_modifier(o, 2048)),
-                MethodEntry::public("isPrivateSet", &[], |_, o, _| has_modifier(o, 4096)),
-                MethodEntry::public("isDefault", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(!m.dynamic))
-                }),
-                MethodEntry::public("isDynamic", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(m.dynamic))
-                }),
-                MethodEntry::public("isPromoted", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(m.promoted))
-                }),
-                MethodEntry::public("hasDefaultValue", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(m.has_default))
-                }),
+                getter!("isVirtual", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 512 != 0
+                ))
+                .returning("bool"),
+                getter!("isProtectedSet", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 2048 != 0
+                )),
+                getter!("isPrivateSet", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 4096 != 0
+                )),
+                getter!("isDefault", |m: &Rc<MemberInfo>| Value::Bool(!m.dynamic)),
+                getter!("isDynamic", |m: &Rc<MemberInfo>| Value::Bool(m.dynamic)),
+                getter!("isPromoted", |m: &Rc<MemberInfo>| Value::Bool(m.promoted)),
+                getter!("hasDefaultValue", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.has_default
+                )),
                 MethodEntry::public("getDefaultValue", &[], default_value),
                 MethodEntry::public("getValue", OBJECT, |c, o, a| {
                     read(c, o, a, PropertyRead::Value, "getValue")
@@ -222,7 +232,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     }
                 })
                 .returning("?ReflectionMethod"),
-                MethodEntry::public("getDocComment", &[], |_, o, _| doc(o)),
+                getter!("getDocComment", |m: &Rc<MemberInfo>| doc_comment(m)),
                 MethodEntry::public("setAccessible", ACCESS, |_, o, _| {
                     reflected(o)?;
                     Ok(Value::Null)

@@ -97,7 +97,7 @@ pub fn modify_with_site(
     let object = receiver(this)?;
     let mut date = Instant::read(object)?;
     let input = args::bytes(arguments, 0);
-    let mut parsed = parse::parse(input);
+    let parsed = parse::parse(input);
     datetime_factory::remember(context, &parsed.parsed);
     if let Some(error) = parsed.parsed.errors.first() {
         let site = if procedural {
@@ -114,6 +114,33 @@ pub fn modify_with_site(
         }
         return Err(NativeError::throw("DateMalformedStringException", message));
     }
+    apply_modifier(&mut date, parsed);
+    date.changed(context, object)
+}
+
+/// `modify()` with a modifier that parses. An error is the normal call's to
+/// report.
+pub(super) fn quiet_modify(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(modifier)] = args else {
+        return None;
+    };
+    let object = this?;
+    let mut date = Instant::read(object).ok()?;
+    let parsed = parse::parse(modifier.as_str_bytes()?);
+    if !parsed.parsed.errors.is_empty() {
+        return None;
+    }
+    datetime_factory::remember(env.native(), &parsed.parsed);
+    apply_modifier(&mut date, parsed);
+    date.quiet_changed(env, object)
+}
+
+fn apply_modifier(date: &mut Instant, mut parsed: parse::state::State) {
     let base = date.civil();
     let daylight = date.offset.daylight;
     let reset_zone = parsed.have_zone > 0
@@ -128,7 +155,6 @@ pub fn modify_with_site(
         Some(daylight),
         reset_zone.then_some(ZoneKind::Fixed(0)),
     );
-    date.changed(context, object)
 }
 
 pub(super) fn quiet_set_zone(
@@ -140,29 +166,14 @@ pub(super) fn quiet_set_zone(
     let [Some(Value::Object(zone))] = args else {
         return None;
     };
-    let object = this?;
     if !zone.class.is_instance_of("DateTimeZone") {
         return None;
     }
+    let object = this?;
     let zone = super::read_timezone(zone).ok()?;
-    if Instant::class_of(object) != super::instant::MUTABLE {
-        // The result takes over the properties of a subclass and dynamic
-        // ones; only a plain date is known to have none.
-        if object.class.name() != super::instant::IMMUTABLE
-            || object.with_properties(|properties| properties.is_empty()) != Some(true)
-        {
-            return None;
-        }
-        let mut date = Instant::read(object).ok()?;
-        date.set_zone(Some(zone));
-        let moved = env.allocate(super::instant::IMMUTABLE)?;
-        store(&moved, date);
-        return Some(Value::Object(moved));
-    }
-    let mut state = object.native.borrow_mut();
-    let date = state.as_mut()?.downcast_mut::<Instant>()?;
+    let mut date = Instant::read(object).ok()?;
     date.set_zone(Some(zone));
-    Some(Value::Object(object.clone()))
+    date.quiet_changed(env, object)
 }
 
 pub fn set_zone(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
@@ -173,22 +184,10 @@ pub fn set_zone(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) 
     date.changed(context, object)
 }
 
-pub fn set_timestamp(
-    context: &mut dyn Context,
-    this: This<'_>,
-    arguments: &[Value],
-) -> NativeResult {
-    let object = receiver(this)?;
-    let mut date = Instant::read(object)?;
-    date.set_timestamp(integer(arguments, 0));
-    date.micros = 0;
-    date.changed(context, object)
-}
-
 pub fn set_micros(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
     let object = receiver(this)?;
     let micros = integer(arguments, 0);
-    if !(0..1_000_000).contains(&micros) {
+    if !Micros::accepts([micros, 0, 0, 0]) {
         let class = Instant::class_of(object);
         return Err(NativeError::throw(
             "DateRangeError",
@@ -198,39 +197,101 @@ pub fn set_micros(context: &mut dyn Context, this: This<'_>, arguments: &[Value]
             ),
         ));
     }
+    change::<Micros>(context, this, arguments)
+}
+
+/// A change of a date by integers, the same for the ordinary call and for
+/// the interpreter loop: `$date->setTime(12, 30)`.
+pub trait Change {
+    /// `arguments` holds zero for those that were not passed.
+    fn apply(date: &mut Instant, arguments: [i64; 4]);
+
+    /// Whether PHP takes these values. The ordinary call reports the others.
+    fn accepts(_: [i64; 4]) -> bool {
+        true
+    }
+}
+
+pub struct Timestamp;
+pub struct Micros;
+pub struct Time;
+pub struct Date;
+
+impl Change for Timestamp {
+    fn apply(date: &mut Instant, [timestamp, ..]: [i64; 4]) {
+        date.set_timestamp(timestamp);
+        date.micros = 0;
+    }
+}
+
+impl Change for Micros {
+    fn apply(date: &mut Instant, [micros, ..]: [i64; 4]) {
+        date.micros = micros;
+    }
+
+    fn accepts([micros, ..]: [i64; 4]) -> bool {
+        (0..1_000_000).contains(&micros)
+    }
+}
+
+impl Change for Time {
+    fn apply(date: &mut Instant, [hour, minute, second, micros]: [i64; 4]) {
+        let civil = Civil {
+            hour,
+            minute,
+            second,
+            ..date.civil()
+        };
+        date.wall(civil, micros, Some(date.offset.daylight), false);
+    }
+}
+
+impl Change for Date {
+    fn apply(date: &mut Instant, [year, month, day, _]: [i64; 4]) {
+        let civil = Civil {
+            year,
+            month,
+            day,
+            ..date.civil()
+        };
+        date.wall(civil, date.micros, Some(date.offset.daylight), true);
+    }
+}
+
+pub fn change<C: Change>(
+    context: &mut dyn Context,
+    this: This<'_>,
+    arguments: &[Value],
+) -> NativeResult {
+    let object = receiver(this)?;
     let mut date = Instant::read(object)?;
-    date.micros = micros;
+    C::apply(
+        &mut date,
+        std::array::from_fn(|index| integer(arguments, index)),
+    );
     date.changed(context, object)
 }
 
-pub fn set_time(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
-    let object = receiver(this)?;
-    let mut date = Instant::read(object)?;
-    let base = date.civil();
-    let daylight = date.offset.daylight;
-    let civil = Civil {
-        hour: integer(arguments, 0),
-        minute: integer(arguments, 1),
-        second: integer(arguments, 2),
-        ..base
-    };
-    date.wall(civil, integer(arguments, 3), Some(daylight), false);
-    date.changed(context, object)
-}
-
-pub fn set_date(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {
-    let object = receiver(this)?;
-    let mut date = Instant::read(object)?;
-    let base = date.civil();
-    let daylight = date.offset.daylight;
-    let civil = Civil {
-        year: integer(arguments, 0),
-        month: integer(arguments, 1),
-        day: integer(arguments, 2),
-        ..base
-    };
-    date.wall(civil, date.micros, Some(daylight), true);
-    date.changed(context, object)
+pub(super) fn quiet_change<C: Change>(
+    env: &mut dyn MethodEnv,
+    this: This<'_>,
+    _: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let mut integers = [0; 4];
+    for (integer, argument) in integers.get_mut(..args.len())?.iter_mut().zip(args) {
+        let Some(Value::Int(value)) = argument else {
+            return None;
+        };
+        *integer = *value;
+    }
+    if !C::accepts(integers) {
+        return None;
+    }
+    let object = this?;
+    let mut date = Instant::read(object).ok()?;
+    C::apply(&mut date, integers);
+    date.quiet_changed(env, object)
 }
 
 pub fn set_iso(context: &mut dyn Context, this: This<'_>, arguments: &[Value]) -> NativeResult {

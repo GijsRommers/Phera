@@ -10,10 +10,12 @@
 //!                         function facts which variables may be references
 //! ```
 //!
-//! Everything after discovery reads compiled bytecode only. A fact is
+//! Proofs read compiled bytecode only. A fact is
 //! recorded when PHP's run-time rules make it true; a doc comment is never
 //! evidence. Where the analysis cannot tell, it records the cautious answer:
 //! a flag that warns is set, a flag that proves is left out.
+//! Guarded candidates and optional PHPDoc predictions are separate
+//! analyzer-only queries. Neither is serialized into the build facts.
 //!
 //! This is separate from `phera check`: that reports what looks wrong to a
 //! person, this records what a compiler may rely on.
@@ -26,7 +28,9 @@ mod discover;
 mod framework;
 mod function_facts;
 mod glob;
+mod guarded;
 mod hierarchy;
+mod hints;
 mod includes;
 pub mod native;
 mod report;
@@ -35,6 +39,11 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 mod type_facts;
+
+pub use guarded::{
+    ClassCandidates, DeclaredType, GuardedCall, GuardedLayout, GuardedMethod, MethodGuard,
+};
+pub use hints::{SpeculativeHint, SpeculativeHints};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -112,6 +121,9 @@ pub struct CompileFailure {
 
 #[derive(Debug, Clone)]
 pub struct AnalyzedWorld {
+    guarded: guarded::GuardedFacts,
+    hints: std::sync::OnceLock<SpeculativeHints>,
+    local_sources: BTreeMap<UnitRef, Box<[u8]>>,
     /// The discovered world after closing: `files` lists exactly the
     /// compiled units, in the same order as `units`.
     pub world: DiscoveredWorld,
@@ -233,12 +245,22 @@ where
             let [site] = declarations.classes.get(layout.name.as_ref())?.as_slice() else {
                 return None;
             };
-            Some(*site)
+            matches!(
+                layout.decl,
+                phera_bytecode::facts::DeclUniqueness::Unique { .. }
+            )
+            .then_some(*site)
         })
         .collect();
-    type_facts::populate(&units, &mut program_facts, &mut unit_facts, &sites);
+    let layouts = type_facts::populate(&units, &mut program_facts, &mut unit_facts, &sites);
     let native = native::analyze(&units, &program_facts, &mut unit_facts, &sites);
     Ok(AnalyzedWorld {
+        guarded: guarded::GuardedFacts {
+            sites: sites.into(),
+            layouts,
+        },
+        hints: Default::default(),
+        local_sources: closed.local_sources,
         native,
         world: closed.world,
         units,

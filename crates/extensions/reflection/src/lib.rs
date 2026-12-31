@@ -29,6 +29,15 @@ macro_rules! getter {
     }};
 }
 
+/// A getter over the metadata its module's `data` and `direct` read, for
+/// the ordinary call and for the interpreter loop.
+macro_rules! shared_getter {
+    ($name:expr, |$state:ident| $body:expr $(,)?) => {
+        MethodEntry::public($name, &[], |_, this, _| data(this, |$state| $body))
+            .with_direct(|object, args| direct(object, args, |$state| $body))
+    };
+}
+
 mod attribute;
 mod builtins;
 mod class;
@@ -93,6 +102,7 @@ static UNCLONEABLE: phera_extension_api::ClassHooks = phera_extension_api::Class
     clone: Some(NativeClone::Forbidden),
     properties: Some(reflected_properties),
     fork: Some(fork::fork_state),
+    keep: Some(fork::keep_state),
     ..phera_extension_api::ClassHooks::EMPTY
 };
 
@@ -178,6 +188,7 @@ fn bind_value<T: Any>(object: &Object, name: Option<Value>, value: T) -> NativeR
             }
         });
     }
+    object.note_native_write();
     *object
         .native
         .try_borrow_mut()

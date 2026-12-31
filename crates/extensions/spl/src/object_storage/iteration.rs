@@ -13,21 +13,21 @@ use phera_extension_api::{
 use super::{CLASS, Entries, Storage, attach, detach, hash, read, update};
 use crate::{This, receiver};
 
-fn rewind_cursor(object: &Object) -> Result<(), NativeError> {
+pub(super) fn rewind_cursor(object: &Object) -> Result<(), NativeError> {
     update(object, |state| {
         state.index = 0;
         state.slot = 0;
     })
 }
 
-fn advance_cursor(object: &Object) -> Result<(), NativeError> {
+pub(super) fn advance_cursor(object: &Object) -> Result<(), NativeError> {
     update(object, |state| {
         state.slot = state.slot.saturating_add(1);
         state.index = state.index.saturating_add(1);
     })
 }
 
-fn current_object(object: &Object) -> NativeResult {
+pub(super) fn current_object(object: &Object) -> NativeResult {
     read(object, |state| {
         state
             .entries
@@ -37,11 +37,11 @@ fn current_object(object: &Object) -> NativeResult {
     .ok_or_else(|| NativeError::throw("RuntimeException", "Called current() on invalid iterator"))
 }
 
-fn is_valid(object: &Object) -> Result<bool, NativeError> {
+pub(super) fn is_valid(object: &Object) -> Result<bool, NativeError> {
     read(object, |state| state.slot < state.entries.len())
 }
 
-fn current_key(object: &Object) -> NativeResult {
+pub(super) fn current_key(object: &Object) -> NativeResult {
     read(object, |state| Value::Int(state.index))
 }
 
@@ -135,7 +135,11 @@ pub(super) fn seek(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> Nativ
 }
 
 pub(super) fn get_info(_: &mut dyn Context, this: This<'_>, _: &[Value]) -> NativeResult {
-    read(receiver(this)?, |state| {
+    current_info(receiver(this)?)
+}
+
+pub(super) fn current_info(object: &Object) -> NativeResult {
+    read(object, |state| {
         state
             .entries
             .at(state.slot)
@@ -153,6 +157,10 @@ pub(super) fn set_info(_: &mut dyn Context, this: This<'_>, args: &[Value]) -> N
 }
 
 pub(super) fn native_count(_: &mut dyn Context, object: &Object) -> Result<i64, NativeError> {
+    stored_count(object)
+}
+
+pub(super) fn stored_count(object: &Object) -> Result<i64, NativeError> {
     read(object, |state| state.entries.len() as i64)
 }
 

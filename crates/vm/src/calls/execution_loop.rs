@@ -1004,15 +1004,22 @@ impl<'a> Machine<'a> {
                                         slots.lent(),
                                     ),
                                     Instruction::CallNativeDirect { .. } => {
-                                        super::window_natives::call_in_window::<GUARDED, _>(
-                                            &mut self.natives,
-                                            self.code,
-                                            self.classes,
-                                            facts,
-                                            instruction,
-                                            (!self.count_instructions).then_some(&mut ip),
-                                            &mut slots.lent(),
-                                        )
+                                        // Lent a copy: with its own address
+                                        // taken, `ip` would live in memory
+                                        // for every instruction of the loop.
+                                        let mut next = ip;
+                                        let step =
+                                            super::window_natives::call_in_window::<GUARDED, _>(
+                                                &mut self.natives,
+                                                self.code,
+                                                self.classes,
+                                                facts,
+                                                instruction,
+                                                (!self.count_instructions).then_some(&mut next),
+                                                &mut slots.lent(),
+                                            );
+                                        ip = next;
+                                        step
                                     }
                                     _ => ScalarStep::Fallback,
                                 },

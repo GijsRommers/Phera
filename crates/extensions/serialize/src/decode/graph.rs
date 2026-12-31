@@ -212,7 +212,16 @@ impl Graph {
             stored.value = array;
         }
         for (object, members) in std::mem::take(&mut self.objects) {
-            context.finish_unserialized_object(&object, self.array(members))?;
+            let properties = self.array(members);
+            // Without reference slots there are no property bindings to register.
+            // stdClass has no declarations to validate or put in declaration order.
+            if self.slots.is_empty() && object.class.name() == "stdClass" {
+                object
+                    .update(|storage| storage.replace_all(properties))
+                    .ok_or_else(|| NativeError::error("Cannot fill a borrowed PHP object"))?;
+            } else {
+                context.finish_unserialized_object(&object, properties)?;
+            }
         }
         Ok(())
     }

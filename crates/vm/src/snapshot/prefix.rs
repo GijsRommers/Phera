@@ -17,7 +17,7 @@ use crate::{
     intrinsics::Intrinsic,
     spl_autoload::SplAutoload,
 };
-use phera_bytecode::{BinaryOp, CallResult, Instruction as I, PathBase, Reg};
+use phera_bytecode::{BinaryOp, BuiltinFrame, CallResult, Instruction as I, PathBase, Reg};
 use phera_extension_api::{NativeError, RequestState};
 use phera_value::Value;
 use std::path::PathBuf;
@@ -26,9 +26,19 @@ pub(super) struct Probe {
     clean: RequestState,
     paths: Vec<PathBuf>,
     steps: usize,
-    captured: Option<Snapshot>,
+    active: bool,
+    next_fallback: usize,
+    captured: Option<Checkpoint>,
     dependencies: Dependencies,
     pending: Option<Pending>,
+}
+
+// Paths and dependency checks are append-only during observation. A saved
+// VM must be paired with exactly the evidence collected up to its IP.
+struct Checkpoint {
+    copy: Snapshot,
+    paths: usize,
+    checks: usize,
 }
 
 const INPUTS: [&str; 6] = ["_SERVER", "_GET", "_POST", "_COOKIE", "_REQUEST", "_FILES"];
@@ -40,6 +50,8 @@ impl Vm {
             clean,
             paths: vec![entry],
             steps: 0,
+            active: true,
+            next_fallback: 0,
             captured: None,
             dependencies: Default::default(),
             pending: None,
@@ -47,20 +59,29 @@ impl Vm {
     }
 
     pub(crate) fn tracking_prefix(&self) -> bool {
-        self.snapshot
-            .prefix
-            .as_ref()
-            .is_some_and(|p| p.captured.is_none())
+        self.snapshot.prefix.as_ref().is_some_and(|p| p.active)
     }
 
     pub(crate) fn cancel_prefix(&mut self) {
-        self.snapshot.prefix = None;
+        if let Some(probe) = self.snapshot.prefix.as_mut()
+            && probe.captured.is_some()
+        {
+            probe.active = false;
+        } else {
+            self.snapshot.prefix = None;
+        }
     }
 
     /// The selected include paths still need revision checks by the runtime.
     pub fn take_prefix(&mut self) -> Option<(Snapshot, Vec<PathBuf>)> {
-        let p = self.snapshot.prefix.take()?;
-        let mut copy = p.captured?;
+        let mut p = self.snapshot.prefix.take()?;
+        let Checkpoint {
+            mut copy,
+            paths,
+            checks,
+        } = p.captured?;
+        p.paths.truncate(paths);
+        p.dependencies.truncate(paths, checks);
         copy.dependencies = p.dependencies;
         Some((copy, p.paths))
     }
@@ -105,14 +126,23 @@ impl Vm {
                 || probe.paths.len() > 256
                 || !self.prefix_instruction(instruction, &mut probe)
             {
-                if clean
-                    && stop == 0
-                    && let Some(copy) = self.capture_prefix(&mut probe)
-                {
-                    probe.captured = Some(copy);
-                    self.snapshot.prefix = Some(probe);
+                if clean && stop == 0 {
+                    self.capture_prefix(&mut probe);
                 }
+                self.snapshot.prefix = Some(probe);
+                self.cancel_prefix();
                 return self.run_batch(stop, work);
+            }
+            // An autoloader can stop inside a callback. Native iterators and
+            // caught exceptions can leave uncopyable roots. Keep one fallback.
+            // Back off after a failed copy so an uncopyable root in a loop
+            // cannot trigger a graph traversal on every iteration.
+            if stop == 0
+                && probe.captured.is_none()
+                && probe.steps >= probe.next_fallback
+                && self.prefix_boundary(instruction)
+            {
+                self.capture_prefix(&mut probe);
             }
             probe.steps += 1;
             self.snapshot.prefix = Some(probe);
@@ -141,11 +171,11 @@ impl Vm {
                 return Ok(exit);
             }
             if self.destructors_due() {
-                self.snapshot.prefix = None;
+                self.cancel_prefix();
                 return Ok(BatchExit::Destructors);
             }
             if self.pending_callbacks || self.generator_releases_pending() {
-                self.snapshot.prefix = None;
+                self.cancel_prefix();
                 return Ok(BatchExit::Handlers);
             }
             if *work >= YIELD_AFTER_STEPS {
@@ -156,10 +186,25 @@ impl Vm {
         }
     }
 
+    fn prefix_boundary(&self, op: I) -> bool {
+        match op {
+            I::NewDynamic { .. }
+            | I::BuiltinFrame {
+                op: BuiltinFrame::AssertionsDisabled,
+                ..
+            } => true,
+            I::New { class } => self.symbol_class(class).is_ok_and(|class| {
+                class.is_none_or(|class| class.origin == crate::classes::class::ClassOrigin::Native)
+            }),
+            I::IterStart { src, .. } => self.get(src).is_object(),
+            _ => false,
+        }
+    }
+
     /// Never retain HTTP inputs, including the filter extension's copies.
     /// The table keeps its vacant slots so global iteration order survives.
     /// Resume has no synthetic return value and uses the unadvanced IP.
-    fn capture_prefix(&mut self, probe: &mut Probe) -> Option<Snapshot> {
+    fn capture_prefix(&mut self, probe: &mut Probe) {
         // For a few short includes, validating paths and copying the
         // live frames can cost more than simply running the script. Charge
         // the same minimum for each native lookup the fork must repeat.
@@ -173,8 +218,9 @@ impl Vm {
                 .iter()
                 .all(|key| matches!(self.globals.get(key), Some(phera_value::Value::Array(_))))
         {
-            return None;
+            return;
         }
+        probe.next_fallback = (probe.steps * 2).max(128);
         let saved = INPUTS.map(|key| self.globals.take(key));
         std::mem::swap(&mut self.state, &mut probe.clean);
         self.classes.build_method_tables();
@@ -191,7 +237,13 @@ impl Vm {
                 self.globals.insert(key, value);
             }
         }
-        copy.ok()
+        if let Ok(copy) = copy {
+            probe.captured = Some(Checkpoint {
+                copy,
+                paths: probe.paths.len(),
+                checks: probe.dependencies.checks(),
+            });
+        }
     }
 
     /// Check the resolved target, including calls through variables. User
@@ -265,6 +317,14 @@ impl Vm {
         };
         if native(entry.name) {
             return true;
+        }
+        if entry.name == "assert" {
+            return self.call_stack.top_named().is_none()
+                && self.registers.with_arguments(
+                    call.base(),
+                    call.sent as usize,
+                    successful_assert,
+                );
         }
         // Calls with an assignment in the argument can use the prepared
         // call stack. Only trust a resolved target and a plain string slot.
@@ -384,6 +444,13 @@ impl Vm {
                 if native(name) {
                     return true;
                 }
+                if name == "assert" {
+                    return self.registers.with_arguments(
+                        frame.base() + args.index(),
+                        usize::from(count),
+                        successful_assert,
+                    );
+                }
                 // No by-reference count, array traversal or __toString().
                 if count == 3 && matches!(name.as_str(), "str_replace" | "str_ireplace") {
                     return self.registers.with_arguments(
@@ -428,6 +495,14 @@ impl Vm {
                 local,
                 src,
             } => self.get(local).is_string() && self.get(src).is_string(),
+            // Dynamic instanceof only consults the linked class table. No
+            // autoload, coercion or effects for valid class operands.
+            I::DynamicInstanceOf { class, .. }
+            | I::DynamicInstanceOfBranch { class, .. }
+            | I::DynamicInstanceOfBranchIf { class, .. } => {
+                let value = self.get(class);
+                value.is_string() || value.is_object()
+            }
             // Both forms retry a class miss after the observed autoload
             // callback. Check the linked class again on that retry.
             I::NewDynamic { class } => self
@@ -457,7 +532,12 @@ impl Vm {
                         | StrToLower
                 )
             }
-            I::LoadInt { .. }
+            // The assertion switch belongs to the copied INI state.
+            I::BuiltinFrame {
+                op: BuiltinFrame::AssertionsDisabled,
+                ..
+            }
+            | I::LoadInt { .. }
             | I::LoadNull { .. }
             | I::LoadBool { .. }
             | I::LoadConst { .. }
@@ -526,6 +606,17 @@ impl Vm {
             _ => false,
         }
     }
+}
+
+// Only the unconditional success path. A description object can invoke
+// __toString even when the assertion holds.
+fn successful_assert(args: &[Option<Value>]) -> bool {
+    matches!(
+        args,
+        [Some(Value::Boolean(b))]
+        | [Some(Value::Boolean(b)), Some(Value::String(_) | Value::InternedStr(_) | Value::Null)]
+            if b.get()
+    )
 }
 
 fn eligible_class(class: &crate::classes::Class) -> bool {

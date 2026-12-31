@@ -126,7 +126,7 @@ pub struct WebWorker {
     index: usize,
     native: Rc<NativeTables>,
     environment: Shared<PhpArray>,
-    server_storage: Rc<std::cell::Cell<http::ServerStorage>>,
+    server_storage: Rc<std::cell::RefCell<http::ServerStorage>>,
     snapshots: Rc<snapshots::WorkerSnapshots>,
     prefix: Rc<prefix::WorkerPrefix>,
     realpaths: phera_ext_streams::RealpathCache,
@@ -549,6 +549,7 @@ impl Runtime {
                 .snapshots
                 .plan(script, self.include_policy, self.stale_snapshots());
         if reboot {
+            worker.server_storage.borrow_mut().clear();
             worker.boot_in_background(script, document_root);
         }
         let mut carried = None;
@@ -702,12 +703,13 @@ impl Runtime {
             && form_warning.is_none()
             && self.image.is_none()
             && self.native_registry.is_none()
-            && self.include_policy.validate_timestamps
+            // Without stamps, only an ordinary include can look a path up again.
+            && (self.include_policy.validate_timestamps || !self.include_policy.revalidate_path)
             && self.debug.is_none()
             && !self.entry_scripts.contains_key(script)
             && !worker.snapshots.knows(script);
         let prefix = if eligible {
-            worker.prefix.prepare(script, &worker.code)
+            worker.prefix.prepare(script, worker)
         } else {
             None
         };
@@ -762,14 +764,13 @@ impl Runtime {
             );
         }
         vm.set_local_loader(code);
-        let mut server = worker.server_storage.take();
-        let uploads = http::define_superglobals(
+        let (uploads, server) = http::define_superglobals(
             &mut vm,
             &request,
             script,
             document_root,
             &worker.environment,
-            &mut server,
+            &worker.server_storage,
             form,
         );
         if let Some(carried) = carried {
@@ -814,7 +815,9 @@ impl Runtime {
                 if !vm.snapshot_called()
                     && let Some(prefix) = vm.take_prefix()
                 {
-                    worker.prefix.publish(script, prefix, &worker.code);
+                    worker
+                        .prefix
+                        .publish(script, prefix, worker, self.include_policy);
                 }
             }
             Err(error) => {
@@ -839,8 +842,7 @@ impl Runtime {
             .take::<websocket::PendingWebSocketAccept>()
             .and_then(|pending| pending.0);
         let body = std::mem::take(&mut vm.output);
-        server.reclaim();
-        worker.server_storage.set(server);
+        worker.server_storage.borrow_mut().reclaim(server);
         // Free the forked VM before waking the next parked request.
         drop(vm);
         drop(_vm_permit);

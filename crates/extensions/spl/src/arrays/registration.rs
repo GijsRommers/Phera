@@ -55,9 +55,15 @@ const COMMON: [Method; 20] = const {
                 dimensions::direct_get(object, args.first()?.as_ref()?)
             })
             .tentative_return("mixed"),
-        Method::public("offsetSet", &[KEY, VALUE], dimensions::offset_set).tentative_return("void"),
-        Method::public("offsetUnset", &[KEY], dimensions::offset_unset).tentative_return("void"),
-        Method::public_async("append", &[VALUE], methods::append).tentative_return("void"),
+        Method::public("offsetSet", &[KEY, VALUE], dimensions::offset_set)
+            .with_direct(dimensions::direct_offset_set)
+            .tentative_return("void"),
+        Method::public("offsetUnset", &[KEY], dimensions::offset_unset)
+            .with_direct(dimensions::direct_offset_unset)
+            .tentative_return("void"),
+        Method::public_async("append", &[VALUE], methods::append)
+            .with_direct(methods::direct_append)
+            .tentative_return("void"),
         Method::public("getArrayCopy", &[], methods::get_array_copy)
             .with_direct(methods::direct_array_copy)
             .tentative_return("array"),
@@ -142,11 +148,21 @@ pub(crate) fn register(registry: &mut Registry) {
                     methods::construct_iterator,
                 )
                 .with_quiet(methods::construct_array),
-                Method::public("rewind", &[], cursor::rewind).tentative_return("void"),
-                Method::public("current", &[], cursor::current).tentative_return("mixed"),
-                Method::public("key", &[], cursor::key).tentative_return("string|int|null"),
-                Method::public("next", &[], cursor::next).tentative_return("void"),
-                Method::public("valid", &[], cursor::valid).tentative_return("bool"),
+                Method::public("rewind", &[], cursor::rewind)
+                    .with_direct(|object, _| cursor::rewind_cursor(object).ok())
+                    .tentative_return("void"),
+                Method::public("current", &[], cursor::current)
+                    .with_reading_direct(|object, _| cursor::current_value(object).ok())
+                    .tentative_return("mixed"),
+                Method::public("key", &[], cursor::key)
+                    .with_reading_direct(|object, _| cursor::current_key(object).ok())
+                    .tentative_return("string|int|null"),
+                Method::public("next", &[], cursor::next)
+                    .with_direct(|object, _| cursor::advance_cursor(object).ok())
+                    .tentative_return("void"),
+                Method::public("valid", &[], cursor::valid)
+                    .with_reading_direct(|object, _| cursor::is_valid(object).ok())
+                    .tentative_return("bool"),
                 Method::public("seek", &[OFFSET], cursor::seek).tentative_return("void"),
             ])
         },
@@ -176,6 +192,7 @@ pub(crate) fn register(registry: &mut Registry) {
                 )
                 .with_quiet(methods::construct_array),
                 Method::public("getIterator", &[], methods::get_iterator)
+                    .with_quiet(methods::quiet_iterator)
                     .tentative_return("Iterator"),
                 Method::public("exchangeArray", &[ARRAY], methods::exchange_array)
                     .tentative_return("array"),

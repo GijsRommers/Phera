@@ -42,10 +42,21 @@ pub(crate) fn parse(input: &[u8]) -> State {
         // Dispatch avoids evaluating impossible families on each byte.
         if rest[0].is_ascii_alphanumeric() || b"+-@ \t".contains(&rest[0]) {
             words::candidates(rest, &mut best);
-            if rest[0].is_ascii_alphanumeric() || b"+-".contains(&rest[0]) {
+            let is_letter = rest[0].is_ascii_alphabetic();
+            // Of these families, only times start with a letter that is no
+            // month's: the `t` of `T10:20`.
+            if rest[0].is_ascii_digit()
+                || is_letter && Cursor::new(rest).month(false, true).is_some()
+            {
                 dates::candidates(rest, &mut best);
                 time::candidates(rest, &mut best);
                 compound::candidates(rest, &mut best);
+            } else if is_letter {
+                if rest[0].eq_ignore_ascii_case(&b't') {
+                    time::candidates(rest, &mut best);
+                }
+            } else if b"+-".contains(&rest[0]) {
+                dates::signed_candidates(rest, &mut best);
             }
         }
         let len = time::zone_len(rest);

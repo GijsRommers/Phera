@@ -22,7 +22,7 @@ fn members(heap: &Heap, object: &Object) -> Value {
     } else {
         Extract::Heap
     };
-    crate::list(heap.items.iter().map(|entry| projection.project(entry)))
+    crate::list(heap.items.iter().map(|item| projection.project(item)))
 }
 
 fn debug(object: &Object) -> Result<PhpArray, NativeError> {

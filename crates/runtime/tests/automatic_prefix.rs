@@ -3,7 +3,12 @@
 use phera_runtime::{HttpRequest, Runtime, WebWorker};
 use std::path::Path;
 
+/// A worker that looks for changed files in every request.
 fn site(code: &str) -> (tempfile::TempDir, WebWorker) {
+    site_with(code, &[("opcache.revalidate_freq", "0")])
+}
+
+fn site_with(code: &str, ini: &[(&str, &str)]) -> (tempfile::TempDir, WebWorker) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -19,7 +24,11 @@ fn site(code: &str) -> (tempfile::TempDir, WebWorker) {
     }
     std::fs::write(root.join("boot.php"), bootstrap).unwrap();
     std::fs::write(root.join("config.php"), "<?php $config=['v'=>1];").unwrap();
-    (dir, Runtime::new().web_worker(0))
+    let ini = ini
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    (dir, Runtime::new().with_startup_ini(ini).web_worker(0))
 }
 
 async fn answer(worker: &WebWorker, root: &Path, n: u32) -> String {
@@ -99,6 +108,85 @@ async fn prefix_edits_invalidate_before_the_next_request() {
     assert_eq!(answer(&worker, root, 2).await, "22");
     std::fs::write(root.join("index.php"), "<?php echo 'new';").unwrap();
     assert_eq!(answer(&worker, root, 3).await, "new");
+}
+
+/// With `opcache.validate_timestamps=0` an edited file keeps its first code,
+/// but what the script asks the filesystem is still asked in every request.
+#[tokio::test]
+async fn files_that_are_never_checked_keep_their_code_in_a_checkpoint() {
+    let (dir, worker) = site_with(
+        "echo $config['v'],$flag ? 'on' : 'off',$_GET['q'];",
+        &[("opcache.validate_timestamps", "0")],
+    );
+    let root = dir.path();
+    let boot = std::fs::read_to_string(root.join("boot.php")).unwrap();
+    std::fs::write(
+        root.join("boot.php"),
+        format!("{boot} $flag = file_exists(__DIR__.'/flag');"),
+    )
+    .unwrap();
+    assert_eq!(answer(&worker, root, 1).await, "1off1");
+    drop(checkpoint(&worker, root));
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    std::fs::write(root.join("index.php"), "<?php echo 'new';").unwrap();
+    assert_eq!(answer(&worker, root, 2).await, "1off2");
+    // The changed answer drops the checkpoint. The request then runs from
+    // the top, with the code that the worker first loaded.
+    std::fs::write(root.join("flag"), "").unwrap();
+    assert_eq!(answer(&worker, root, 3).await, "1on3");
+    drop(checkpoint(&worker, root));
+    std::fs::remove_file(root.join("config.php")).unwrap();
+    assert_eq!(answer(&worker, root, 4).await, "1on4");
+    std::fs::remove_file(root.join("flag")).unwrap();
+    assert_eq!(answer(&worker, root, 5).await, "1off5");
+}
+
+/// As opcache, which looks at a script once per `opcache.revalidate_freq`.
+#[tokio::test]
+async fn a_checkpoint_checks_its_files_once_per_interval() {
+    let (dir, worker) = site_with(
+        "echo $config['v'],$_GET['q'];",
+        &[("opcache.revalidate_freq", "2")],
+    );
+    let root = dir.path();
+    assert_eq!(answer(&worker, root, 1).await, "11");
+    let started = std::time::Instant::now();
+    drop(checkpoint(&worker, root));
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    let got = answer(&worker, root, 2).await;
+    if started.elapsed() < std::time::Duration::from_secs(1) {
+        assert_eq!(got, "12");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    assert_eq!(answer(&worker, root, 3).await, "23");
+}
+
+/// An answer of the filesystem that changes ends the checkpoint, and not the
+/// interval in which an edited file keeps its first code. The worker keeps a
+/// new checkpoint once it runs the edited file.
+#[tokio::test]
+async fn an_edit_shows_at_the_end_of_its_interval_when_a_checkpoint_ends_earlier() {
+    let (dir, worker) = site_with(
+        "$flag = file_exists(__DIR__.'/flag'); usleep(1); echo $config['v'],$flag ? 'on' : 'off',$_GET['q'];",
+        &[("opcache.revalidate_freq", "2")],
+    );
+    let root = dir.path();
+    let started = std::time::Instant::now();
+    assert_eq!(answer(&worker, root, 1).await, "1off1");
+    drop(checkpoint(&worker, root));
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    std::fs::write(root.join("flag"), "").unwrap();
+    for (request, expected) in [(2, "1on2"), (3, "1on3")] {
+        let got = answer(&worker, root, request).await;
+        if started.elapsed() < std::time::Duration::from_millis(1800) {
+            assert_eq!(got, expected);
+            assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    assert_eq!(answer(&worker, root, 4).await, "2on4");
+    drop(checkpoint(&worker, root));
+    assert_eq!(answer(&worker, root, 5).await, "2on5");
 }
 
 #[tokio::test]
@@ -678,5 +766,203 @@ async fn dynamic_construction_rechecks_the_class_after_autoload() {
     std::fs::write(root.join("type.php"), "<?php class Loaded {}").unwrap();
     for n in 1..=4 {
         assert_eq!(answer(&worker, root, n).await, n.to_string());
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
     }
+}
+
+#[tokio::test]
+async fn successful_assertions_allow_a_later_checkpoint() {
+    let (dir, worker) = site(
+        r#"
+        assert(true);
+        assert($config['v'] === 1, 'config');
+        assert(true, null);
+        $check = 'assert';
+        $ok = $check(true);
+        require __DIR__.'/marker.php';
+        echo $ok, ':', $_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("1:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn assertion_arguments_and_failures_stay_observable() {
+    for code in [
+        r#"try { assert(false, 'no'); }
+           catch (AssertionError $e) { echo $_GET['q']; }"#,
+        r#"class Description {
+               function __toString() { echo $_GET['q']; return 'ok'; }
+           }
+           assert(true, new Description());"#,
+        r#"assert($_GET['q'] !== ''); echo $_GET['q'];"#,
+    ] {
+        let (dir, worker) = site(&format!("{code} require __DIR__.'/marker.php';"));
+        let root = dir.path();
+        std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+        for n in 1..=4 {
+            assert_eq!(answer(&worker, root, n).await, n.to_string());
+            assert!(!includes_marker(&worker, root));
+        }
+    }
+}
+
+#[tokio::test]
+async fn disabled_assertions_skip_argument_side_effects() {
+    let (dir, _) = site(
+        r#"
+        $called = 0;
+        assert(++$called);
+        require __DIR__.'/marker.php';
+        echo $called, ':', $_GET['q'];
+    "#,
+    );
+    let worker = Runtime::new()
+        .with_startup_ini(vec![("zend.assertions".into(), "0".into())])
+        .web_worker(0);
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+    for n in 1..=3 {
+        assert_eq!(answer(&worker, root, n).await, format!("0:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn autoload_fallback_keeps_only_the_dependencies_before_construction() {
+    let (dir, worker) = site(
+        r#"
+        $before = file_exists(__DIR__.'/before') ? 'yes' : 'no';
+        spl_autoload_register(function($class) { require __DIR__.'/type.php'; });
+        $name = 'Loaded';
+        $obj = new $name;
+        echo $before, ':', $GLOBALS['found'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("type.php"),
+        r#"<?php
+        class Loaded {}
+        $after = file_exists(__DIR__.'/after') ? 'yes' : 'no';
+        $GLOBALS['found'] = $after.':'.$_GET['q'];
+        file_put_contents(__DIR__.'/after', 'X', FILE_APPEND);
+        "#,
+    )
+    .unwrap();
+    for (n, expected) in [(1, "no:no:1"), (2, "no:yes:2"), (3, "yes:yes:3")] {
+        if n == 3 {
+            std::fs::write(root.join("before"), "new").unwrap();
+            assert!(worker.fork_snapshot(&root.join("index.php")).is_none());
+        }
+        assert_eq!(answer(&worker, root, n).await, expected);
+        assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+    }
+    assert_eq!(std::fs::read(root.join("after")).unwrap(), b"XXX");
+}
+
+#[tokio::test]
+async fn spl_iterator_and_caught_exception_keep_an_earlier_checkpoint() {
+    for code in [
+        r#"$q = new SplQueue();
+           $q[] = 'v';
+           foreach ($q as $value) { echo $value, $_GET['q']; }"#,
+        r#"$q = new SplQueue();
+           try { $v = $q[0]; }
+           catch (OutOfRangeException $e) { $v = 'v'; }
+           echo $v, $_GET['q'];"#,
+    ] {
+        let (dir, worker) = site(code);
+        let root = dir.path();
+        for n in 1..=4 {
+            assert_eq!(answer(&worker, root, n).await, format!("v{n}"));
+            assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+        }
+    }
+}
+
+#[tokio::test]
+async fn dynamic_instanceof_uses_linked_classes_without_autoload() {
+    let (dir, worker) = site(
+        r#"
+        spl_autoload_register(function($class) { echo 'unexpected'; });
+        $value = new Part1();
+        $name = 'Part1';
+        $missing = 'Absent';
+        $same = $value instanceof $name;
+        if (!($value instanceof $value)) echo 'wrong class';
+        if ($value instanceof $missing) echo 'missing';
+        require __DIR__.'/marker.php';
+        echo $same, ':', $_GET['q'];
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php class Marker {}").unwrap();
+    for n in 1..=4 {
+        assert_eq!(answer(&worker, root, n).await, format!("1:{n}"));
+        assert!(includes_marker(&worker, root));
+    }
+}
+
+#[tokio::test]
+async fn a_shared_class_keeps_the_parent_it_was_linked_with() {
+    // Linking `Base` raises a deprecation, so each request links it itself.
+    let (dir, worker) = site(
+        r#"
+        $warnings = 0;
+        set_error_handler(function () use (&$warnings) { $warnings++; return true; });
+        require __DIR__."/base{$_GET['q']}.php";
+        require __DIR__.'/child.php';
+        echo (new Child)->tell(), '|', get_parent_class('Child')::KIND, '|', $warnings;
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("base1.php"),
+        "<?php trait Tells { function tell() { return 'trait'; } }
+        class Base implements Countable { use Tells; const KIND = 'one'; function count() {} }",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("base2.php"),
+        "<?php class Base implements Countable { const KIND = 'two'; function count() {}
+        function tell() { return 'own'; } }",
+    )
+    .unwrap();
+    std::fs::write(root.join("child.php"), "<?php class Child extends Base {}").unwrap();
+    for n in [1, 1, 2, 2, 1, 2, 1, 1] {
+        let expected = ["trait|one|1", "own|two|1"][n as usize - 1];
+        assert_eq!(answer(&worker, root, n).await, expected);
+    }
+    drop(checkpoint(&worker, root));
+}
+
+/// Functions read each request's own superglobals, also between requests
+/// that change theirs while others wait.
+#[tokio::test]
+async fn functions_of_a_fork_read_their_own_superglobals() {
+    let (dir, worker) = site(
+        r#"
+        function own() { return $_SERVER['HTTP_X_ID'] . $_GET['q'] . ($_COOKIE['n'] ?? '-') . ($GLOBALS['mine'] ?? '-'); }
+        function has($key) { return array_key_exists($key, $_POST) . isset($_REQUEST[$key]) . count($_POST); }
+        function change($n) { $_SERVER['HTTP_X_ID'] = "s$n"; $_GET = ['q' => "g$n"]; unset($_COOKIE['n']); $GLOBALS['mine'] = "m$n"; }
+        $before = own() . has('p');
+        change($_GET['q']);
+        usleep(1000);
+        echo $before, ':', own(), ':', $config['v'];
+    "#,
+    );
+    let root = dir.path();
+    let verify = async |n| {
+        let got = answer(&worker, root, n).await;
+        assert_eq!(got, format!("{n}{n}{n}-111:s{n}g{n}-m{n}:1"));
+    };
+    verify(1).await;
+    drop(checkpoint(&worker, root));
+    futures_util::future::join_all((2..34).map(verify)).await;
 }

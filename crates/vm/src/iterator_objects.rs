@@ -13,6 +13,13 @@
 //! temporary, and its return runs the same `IterNext` again, which goes on
 //! from the [`Stage`] it left. So nothing waits on the Rust stack while a
 //! method runs, and any step can also be the VM's ([`Vm::next_iterated`]).
+//!
+//! When `getIterator()` returned a generator, running that to its first
+//! `yield` is a step too. PHP lets go of the object after it:
+//!
+//! ```php
+//! function getIterator(): Traversable { return ($this->rows)(); }
+//! ```
 
 use phera_value::Shared;
 use std::rc::Rc;
@@ -142,6 +149,8 @@ pub(crate) enum Stage {
     Awaits(IteratorMethod),
     /// `getIterator()` has returned: [`IteratorLoop::value`] is to be opened.
     Opens,
+    /// That was a generator, which has run to its first `yield`, or ended.
+    Runs,
     /// The element and its key are read, and are to be assigned.
     Ready,
 }
@@ -219,6 +228,17 @@ impl IteratorLoop {
         Some(opened)
     }
 
+    /// The loop over the generator that `getIterator()` returned, once that
+    /// has run to its first `yield`.
+    pub(crate) fn running_generator(&self) -> Option<IteratorState> {
+        let Value::Object(generator) = &self.value else {
+            return None;
+        };
+        Some(IteratorState::over(crate::generators::walk_started(
+            generator,
+        )))
+    }
+
     /// Whether the loop starts with `getIterator()`. It then has the only
     /// use of its subject.
     pub(crate) fn is_aggregate(&self) -> bool {
@@ -292,10 +312,21 @@ impl Vm {
             Some(walk) => walk.stage,
             None => return Ok(false),
         };
+        if stage == Stage::Runs {
+            let running = self
+                .required_loop(iterator)?
+                .running_generator()
+                .ok_or_else(|| internal_error!("missing generator of a loop"))?;
+            self.repeat_instruction();
+            self.call_stack
+                .current_iterators_mut()
+                .insert(iterator.0, running);
+            return Ok(true);
+        }
         let mut round = match stage {
             Stage::Body => Round::Call(IteratorMethod::Next),
             Stage::Calls(method) => Round::Call(method),
-            Stage::Opens => Round::Open,
+            Stage::Opens | Stage::Runs => Round::Open,
             Stage::Ready => Round::Element,
             Stage::Awaits(method) => {
                 let answer = self.take_local(Reg(iterator.0));
@@ -386,7 +417,7 @@ impl Vm {
     }
 
     /// The running instruction runs again once this step is over.
-    fn repeat_instruction(&mut self) {
+    pub(crate) fn repeat_instruction(&mut self) {
         if let Some(frame) = self.call_stack.current_mut() {
             frame.set_ip(frame.ip() - 1);
         }

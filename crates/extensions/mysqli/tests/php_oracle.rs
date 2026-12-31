@@ -486,6 +486,12 @@ const ROWS: &[(&str, &str)] = &[
         "return [mysqli_fetch_all(some($db)), mysqli_fetch_all(some($db), MYSQLI_ASSOC), mysqli_fetch_all(some($db), MYSQLI_BOTH)];",
     ),
     (
+        "fetch-all-then-seek",
+        "$r = some($db); $r->fetch_assoc(); $a = $r->fetch_all(MYSQLI_BOTH); $a[0]['name'] = 'edited';
+         $end = [$r->lengths, $r->fetch_all(), $r->fetch_assoc()]; $r->data_seek(1);
+         return [$a, $end, $r->fetch_all(MYSQLI_ASSOC), $r->num_rows];",
+    ),
+    (
         "fetch-all-the-rest",
         "$r = some($db); mysqli_fetch_row($r); return [mysqli_fetch_all($r), mysqli_fetch_all($r), mysqli_fetch_row($r)];",
     ),

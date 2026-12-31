@@ -92,10 +92,12 @@ impl Vm {
         class
             .methods
             .values()
-            .filter(|method| {
+            // Handles address the linked method slice. Filtering inherited
+            // private declarations must leave the following indices intact.
+            .enumerate()
+            .filter(|(_, method)| {
                 method.visibility != Visibility::Private || method.declaring == class.name
             })
-            .enumerate()
             .map(|(index, method)| MemberInfo {
                 method: u32::try_from(index).ok().map(|index| MethodHandle {
                     class: class.index.number(),

@@ -36,6 +36,12 @@ const BUILT_IN: &str = include_str!("named_class_constants/built_in.php");
 /// Each of them, in the code and read by its name.
 const EVERY_BUILT_IN: &str = include_str!("named_class_constants/every_built_in.php");
 
+/// `self::LIMIT` where PHP puts the value into the code, and where it cannot.
+const OWN: &str = include_str!("named_class_constants/own_class.php");
+
+/// The lines of the warnings and errors around such values.
+const OWN_LINES: &str = include_str!("named_class_constants/own_class_lines.php");
+
 #[test]
 fn named_class_constants_behave_as_in_php() {
     compare("named-class-constants", SCRIPT);
@@ -44,6 +50,16 @@ fn named_class_constants_behave_as_in_php() {
 #[test]
 fn literal_class_constants_behave_as_in_php() {
     compare("literal-class-constants", LITERALS);
+}
+
+#[test]
+fn constants_of_the_class_itself_behave_as_in_php() {
+    compare("own-class-constants", OWN);
+}
+
+#[test]
+fn constants_of_the_class_itself_keep_the_lines_of_php() {
+    compare("own-class-constant-lines", OWN_LINES);
 }
 
 #[test]

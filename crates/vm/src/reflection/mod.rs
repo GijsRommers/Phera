@@ -124,6 +124,9 @@ impl ReflectionContext for Vm {
             if matches!(target, FunctionTarget::PropertyHook { .. }) {
                 return Err(hook_calls::ReflectedHookCall::Method { callee, args }.suspend());
             }
+            if let Some(value) = self.reflected_return(&callee, &args) {
+                return Ok(value);
+            }
             self.invoke_array_callback(callee, &args).await
         })
     }

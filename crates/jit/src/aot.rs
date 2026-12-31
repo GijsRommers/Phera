@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod codegen;
+mod guarded;
 mod package;
 mod strict;
 pub use package::{open_current, write};
@@ -39,13 +40,22 @@ struct Program {
     trace: bool,
 }
 
+// Keep the inlining decision and its guard in the existing one-byte field.
+// A non-inlined region never has a parameter mask to check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inlining {
+    None,
+    CheckSignature,
+    ProvenInts,
+}
+
 struct Entry {
     // Pin the exact allocation whose address is the lookup key.
     _code: Code,
     layout: Layout,
     offset: usize,
     target: Option<Code>,
-    inlined: bool,
+    inlining: Inlining,
     // Exact layouts have fewer than u16::MAX slots. MAX means dynamic.
     slots: [u16; INPUTS],
 }
@@ -68,26 +78,33 @@ pub(super) fn has_entry(code: &Code) -> bool {
 }
 
 pub(super) fn run(
+    exit: &mut Exit,
     req: &Request<'_>,
     property: &impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: &impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
     forward: &impl Fn(I, &Code, bool) -> bool,
     project: &impl Fn(super::Projection, Option<&Code>) -> Option<super::Projected>,
-) -> Option<Exit> {
+) -> Option<()> {
     let program = CURRENT.get()?.upgrade()?;
     let entry = program.entries.get(&key(req.code, req.ip))?;
-    if req.budget <= usize::from(entry.inlined) {
+    let inlined = entry.inlining != Inlining::None;
+    if req.budget <= usize::from(inlined) {
         return None;
     }
-    if entry.inlined || entry.layout.fold.is_some() && entry.target.is_some() {
-        // Only a rewritten arithmetic body needs the integer signature
-        // guard. A live fold validates the actual body and all arguments.
-        let op = if entry.inlined {
+    if inlined || entry.layout.fold.is_some() && entry.target.is_some() {
+        // The VM still checks the exact live code and receiver. Skip the
+        // repeated mask scan only for an immutable integer signature. The
+        // generated operation always tests operand tags and overflow.
+        let op = if inlined {
             req.code[0]
         } else {
             entry.layout.inputs.first()?.1
         };
-        if !forward(op, entry.target.as_ref()?, entry.inlined) {
+        if !forward(
+            op,
+            entry.target.as_ref()?,
+            entry.inlining == Inlining::CheckSignature,
+        ) {
             return None;
         }
     }
@@ -99,9 +116,10 @@ pub(super) fn run(
     {
         return None;
     }
-    let mut window = entry.layout.load_guarded(
-        req.slots,
-        req.constants,
+    entry.layout.load_into(
+        &mut exit.window,
+        req.function,
+        (req.slots, req.constants),
         |i, op| {
             let slot = entry.slots[i];
             property(
@@ -116,7 +134,7 @@ pub(super) fn run(
     )?;
     let text = program.text.as_ref()?;
     let (result, cursor) = entry.layout.invoke(
-        &mut window,
+        &mut exit.window,
         req.snapshot,
         req.budget as u64,
         |window, budget| text.invoke(entry.offset, window, budget, req.slots),
@@ -124,24 +142,22 @@ pub(super) fn run(
     let ip = result as u32 as usize;
     let effect = ip == super::EFFECT;
     let ip = if effect { entry.layout.effect? } else { ip };
-    if entry.inlined && ip == 0 {
+    if inlined && ip == 0 {
         return None;
     }
-    let work = req.budget - (result >> 32) as usize + usize::from(entry.inlined);
+    let work = req.budget - (result >> 32) as usize + usize::from(inlined);
     if program.trace {
         eprintln!("aot exit {} @{} -> {ip} work={work}", req.name, req.ip);
     }
-    Some(Exit {
-        counter: None,
-        append: entry.layout.append,
-        trace: program.trace,
-        cursor,
-        effect,
-        ip,
-        work,
-        writes: entry.layout.writes,
-        window,
-    })
+    exit.lookup = entry.layout.lookup_exit();
+    exit.append = entry.layout.append;
+    exit.trace = program.trace;
+    exit.cursor = cursor;
+    exit.effect = effect;
+    exit.ip = ip;
+    exit.work = work;
+    exit.writes = entry.layout.writes;
+    Some(())
 }
 
 /// Index rows contain the region, optional target and fixed slots. Unit and ordinal are
@@ -317,6 +333,19 @@ fn plan<'a>(
                             op: proof.leaf.op,
                             rhs: proof.leaf.rhs,
                         }
+                    } else if ip == 0
+                        && let Some(I::CallMethod {
+                            site: first, dst, ..
+                        }) = f.instructions.first()
+                        && *first == id
+                        && matches!(
+                            f.instructions.get(site.after.index()..),
+                            Some([I::JumpIfNot { condition, .. }, I::Clear { reg }, I::Fetch {
+                                mode: phera_bytecode::FetchMode::Isset, ..
+                            }, ..]) if condition == dst && reg == dst
+                        )
+                    {
+                        MethodKind::Isset { arg }
                     } else {
                         MethodKind::GuardedArithmetic { arg }
                     }
@@ -404,8 +433,17 @@ fn plan<'a>(
 /// Hints only choose which tag to test. No declared or inferred type
 /// removes an operand guard. The property callback still checks the class,
 /// scope, initialization, visibility, lazy state and live slot.
-fn hints(unit: &CompiledUnit, ordinal: usize, f: &Function, plan: &Plan<'_>) -> Window {
+fn hints(
+    unit: &CompiledUnit,
+    ordinal: usize,
+    f: &Function,
+    plan: &Plan<'_>,
+    (floats, props): (u32, u64),
+) -> Window {
     let mut tags = [INT; REGS + INPUTS];
+    for r in super::indices(floats) {
+        tags[r] = FLOAT;
+    }
     for (tag, p) in tags[..REGS].iter_mut().zip(&f.parameters) {
         if p.ty
             .and_then(|id| unit.types.get(id.index()))
@@ -418,11 +456,13 @@ fn hints(unit: &CompiledUnit, ordinal: usize, f: &Function, plan: &Plan<'_>) -> 
     for (input, (i, op)) in (REGS..).zip(plan.inputs()) {
         match op {
             I::FetchProp { .. } => {
-                if facts.is_some_and(|f| {
-                    f.props
-                        .iter()
-                        .any(|p| p.at as usize == plan.start + i && p.ty.mask == SoundMask::FLOAT)
-                }) {
+                if (plan.start + i < 64 && props & (1u64 << (plan.start + i)) != 0)
+                    || facts.is_some_and(|f| {
+                        f.props.iter().any(|p| {
+                            p.at as usize == plan.start + i && p.ty.mask == SoundMask::FLOAT
+                        })
+                    })
+                {
                     tags[input] = FLOAT;
                 }
             }
@@ -509,12 +549,21 @@ fn compile(
             input.units.get(target as usize).cloned()
         });
         let projected = projection.units.get(id);
-        let target = projected.and_then(|u| {
+        let prediction = projected.and_then(|u| {
             u.forwards
                 .binary_search_by_key(&(ordinal as u32), |p| p.0)
                 .ok()
-                .map(|i| u.forwards[i].1)
+                .map(|i| u.forwards[i])
         });
+        let (floats, props) = projected
+            .and_then(|u| {
+                u.floats
+                    .binary_search_by_key(&(ordinal as u32), |p| p.0)
+                    .ok()
+                    .map(|n| (u.floats[n].1, u.floats[n].2))
+            })
+            .unwrap_or_default();
+        let target = prediction.map(|p| p.1);
         let rewritten = target.and_then(|t| {
             strict::inline(
                 f,
@@ -551,7 +600,8 @@ fn compile(
                 }
             };
             let inlined = rewritten.is_some();
-            let mut types = hints(unit, ordinal, f, &plan);
+
+            let mut types = hints(unit, ordinal, f, &plan, (floats, props));
             if inlined {
                 types.tags[..REGS].fill(INT);
             }
@@ -678,14 +728,24 @@ fn compile(
                 {
                     handoffs += 1;
                 }
+                let exact_ints = rewritten.as_ref().is_some_and(|code| {
+                    guarded::checked_ints(
+                        unit,
+                        f,
+                        code,
+                        &input.units[target.unit.0 as usize],
+                        target.function as usize,
+                    )
+                });
+                let guarded = target.function != 0 && prediction.is_some_and(|p| p.2);
                 eprintln!(
-                    "compiled {} {} @{ip}..{} offset={offset} bytes={} direct={direct} methods={methods} fixed-slots={fixed} inputs={} sealed={} inline={inlined}",
+                    "compiled {} {} @{ip}..{} offset={offset} bytes={} direct={direct} methods={methods} fixed-slots={fixed} inputs={} sealed={} inline={inlined} guarded={guarded} checked-ints={exact_ints} hinted-floats={floats:#x} float-properties={props:#x}",
                     unit.file,
                     f.name,
                     ip + plan.ops.len(),
                     bytes.len(),
                     plan.layout.inputs.len(),
-                    target.function != 0
+                    target.function != 0 && !guarded
                 );
             }
         }
@@ -854,6 +914,35 @@ mod tests {
                 native.invoke(&mut window, 10, &slots) as u32 as usize,
                 if absent == 3 { EFFECT } else { 0 }
             );
+        }
+    }
+
+    #[test]
+    fn speculative_float_checks_the_live_tag_before_arithmetic() {
+        let unit = CompiledUnit::default();
+        let f = Function {
+            instructions: vec![
+                I::Binary {
+                    op: phera_bytecode::BinaryOp::Add,
+                    dst: Reg(1),
+                    lhs: Reg(0),
+                    rhs: Reg(0),
+                },
+                I::Return { src: Reg(1) },
+            ]
+            .into(),
+            ..Function::default()
+        };
+        let p = plan(&unit, &f, 0, &[], None, None).unwrap();
+        let prediction = hints(&unit, 0, &f, &p, (1, 0));
+        let native = Native::compile(&p, &prediction).unwrap();
+        for (value, ip) in [(Value::Float(1.25), 1), (Value::Int(1), 0)] {
+            let slots = [Some(value), None];
+            let mut window = p.layout.load(&slots, &[], &|_| None).unwrap();
+            assert_eq!(native.invoke(&mut window, 10, &slots) as u32, ip);
+            if ip == 1 {
+                assert!(matches!(window.value(1), Some(Value::Double(v)) if v.get() == 2.5));
+            }
         }
     }
 

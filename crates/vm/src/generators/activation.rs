@@ -14,17 +14,17 @@ use crate::{
     Vm,
     calls::{
         call_stack::CallStack,
-        call_state::CallTarget,
         execution_loop::Machine,
         frame::{Frame, IteratorState, Walked},
         frame_extras::FrameExtras,
-        prepared_call::{CallDetails, CallKind, PreparedCall, PreparedCallee},
+        prepared_call::{CallDetails, PreparedCall},
         registers::Registers,
     },
-    classes::Invocation,
     closures::PendingCapture,
+    exception_unwind::left_iterators,
     finally::SavedFinally,
     iterators::Iterators,
+    unfinished_calls::{forget, leave_call, receiver_of, take},
 };
 
 /// A suspended generator's frame. It stays in its generator: resuming swaps
@@ -79,11 +79,6 @@ fn walked_object(running: &IteratorState) -> Option<Value> {
         _ => return None,
     };
     Some(Value::Object(object.clone()))
-}
-
-/// Moves what is in the registers of `range` to `values`.
-fn take(values: &mut Vec<Value>, registers: &mut Registers, range: std::ops::Range<usize>) {
-    values.extend(range.filter_map(|index| registers.take_defined(index)));
 }
 
 impl Activation {
@@ -184,41 +179,17 @@ impl Activation {
         take(&mut values, &mut self.registers, base..locals);
         take(&mut values, &mut self.registers, 0..base);
         take(&mut values, &mut self.registers, named..sends);
-        let mut sent = top;
-        for (call, details) in calls {
-            let (start, first) = (call.start(), call.base());
-            // PHP runs no destructor for an object it did not construct.
-            if (call.kind == CallKind::Constructor || call.callee == PreparedCallee::Constructed)
-                && let Some(Some(Value::Object(object))) = self.registers.stored_at(start)
-            {
-                object.mark_destructed();
-            }
-            let CallDetails { callee, named } = details.unwrap_or_default();
-            // A built-in method and `__call` keep their object here.
-            let context = callee.and_then(|callee| match callee.target {
-                CallTarget::Method { context, .. } => Some(context),
-                CallTarget::Magic(magic) => Some(magic.context.clone()),
-                _ => None,
-            });
-            let receiver = context.and_then(|context| {
-                let receiver = context.receiver?;
-                if context.invocation == Invocation::Constructor {
-                    receiver.mark_destructed();
-                }
-                let own = this
-                    .as_ref()
-                    .is_some_and(|this| Shared::ptr_eq(this, &receiver));
-                (!own).then_some(Value::Object(receiver))
-            });
-            take(&mut values, &mut self.registers, first..sent);
-            // The arguments that a variadic parameter collects by name came
-            // after all others.
-            let collected = values.split_off(values.len().saturating_sub(named.extra.len()));
-            take(&mut values, &mut self.registers, start..first);
-            values.extend(receiver);
-            values.extend(collected);
-            sent = start;
-        }
+        self.leave_calls(calls, this.as_ref(), &mut values);
+        self.leave_temporaries(window, sends, &mut values);
+        values.reverse();
+        values
+    }
+
+    /// Releases the temporaries below `sends`, where the arguments of the
+    /// unfinished calls start, and the running loops, by number.
+    fn leave_temporaries(&mut self, window: Window, sends: usize, values: &mut Vec<Value>) {
+        let base = self.frame.base();
+        let end = base + window.registers as usize;
         // The compiler gives a loop the number of the temporary it takes the
         // place of, which need not be in the window.
         for number in window.locals..=u16::MAX {
@@ -231,6 +202,93 @@ impl Activation {
             }
             if let Some(running) = self.iterators.remove(&number) {
                 values.extend(walked_object(&running));
+            }
+        }
+    }
+
+    /// What the temporaries and the running loops hold, by number. For a
+    /// generator without unfinished calls.
+    pub(super) fn leave_loops(&mut self, window: Window) -> Vec<Value> {
+        let mut values = Vec::new();
+        self.leave_temporaries(window, self.registers.len(), &mut values);
+        values
+    }
+
+    /// Releases the calls that were being prepared, the innermost first.
+    fn leave_calls(
+        &mut self,
+        calls: Vec<(PreparedCall, Option<CallDetails>)>,
+        this: Option<&Shared<phera_value::Object>>,
+        values: &mut Vec<Value>,
+    ) {
+        let mut sent = self.registers.len();
+        for (call, details) in calls {
+            let start = call.start();
+            leave_call(&mut self.registers, (&call, details), sent, this, values);
+            sent = start;
+        }
+    }
+
+    /// What an abandoned generator lets go of on its way from the `yield` to
+    /// a `finally` block, the first one to release last: its unfinished calls,
+    /// and the temporaries and the loops inside the `try`.
+    ///
+    /// ```php
+    /// try { foreach (rows() as $row) yield $row; } finally { echo 'done'; }   // rows(), 'done'
+    /// ```
+    pub(super) fn leave_try(
+        &mut self,
+        window: Window,
+        function: &phera_bytecode::Function,
+        handler: usize,
+        target: phera_bytecode::Target,
+    ) -> Vec<Value> {
+        let base = self.frame.base();
+        let Some(handler) = function.handlers.get(handler) else {
+            return Vec::new();
+        };
+        let loops = match self.iterators.is_empty() {
+            true => Vec::new(),
+            false => left_iterators(&function.instructions, target.index()),
+        };
+        let calls = match &mut self.rest {
+            Some(rest) => {
+                rest.captures.clear();
+                std::mem::take(&mut rest.calls)
+            }
+            None => Vec::new(),
+        };
+        let mut values = Vec::new();
+        if !calls.is_empty() {
+            let temporaries = base + window.locals as usize..base + window.registers as usize;
+            self.leave_receivers(&calls, temporaries);
+            let this = self.receiver().cloned();
+            self.leave_calls(calls, this.as_ref(), &mut values);
+        }
+        let cleanup = &handler.cleanup;
+        if loops.is_empty() {
+            let held = cleanup.iter().map(|register| base + register.index());
+            values.extend(held.filter_map(|index| self.registers.take_defined(index)));
+            values.reverse();
+            return values;
+        }
+        let mut numbers: Vec<u16> = cleanup.iter().map(|register| register.0).collect();
+        numbers.extend(loops.iter().map(|iterator| iterator.0));
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers {
+            if cleanup.iter().any(|register| register.0 == number) {
+                values.extend(self.registers.take_defined(base + number as usize));
+            }
+            if loops.iter().any(|iterator| iterator.0 == number)
+                && let Some(running) = self.iterators.remove(&number)
+            {
+                values.extend(walked_object(&running));
+                if let Walked::Reference { walk, subject, .. } = running.walked
+                    && let Some(Some(subject)) = self.registers.stored_at(base + subject.index())
+                {
+                    crate::iteration::end_walk(walk, subject);
+                }
             }
         }
         values.reverse();
@@ -246,31 +304,14 @@ impl Activation {
         temporaries: std::ops::Range<usize>,
     ) {
         for (call, details) in calls {
-            let described = details
-                .as_ref()
-                .and_then(|details| details.callee.as_ref())
-                .and_then(|callee| match &callee.target {
-                    CallTarget::Method { context, .. } => context.receiver.clone(),
-                    CallTarget::Magic(magic) => magic.context.receiver.clone(),
-                    _ => None,
-                });
-            let receiver = match (described, self.registers.stored_at(call.start())) {
-                (Some(receiver), _) => receiver,
-                (None, Some(Some(Value::Object(receiver)))) if call.kind == CallKind::Method => {
-                    receiver.clone()
-                }
-                _ => continue,
+            let Some(receiver) = receiver_of(&self.registers, (call, details.as_ref())) else {
+                continue;
             };
             let own = self
                 .receiver()
                 .is_some_and(|this| Shared::ptr_eq(this, &receiver));
-            for index in temporaries.clone().chain(own.then_some(call.start())) {
-                if let Some(Some(Value::Object(object))) = self.registers.stored_at(index)
-                    && Shared::ptr_eq(object, &receiver)
-                {
-                    drop(self.registers.take_defined(index));
-                }
-            }
+            let held = temporaries.clone().chain(own.then_some(call.start()));
+            forget(&mut self.registers, &receiver, held);
         }
     }
 

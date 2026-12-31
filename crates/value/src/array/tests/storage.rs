@@ -126,6 +126,25 @@ fn deleting_the_last_slot_keeps_its_position_until_append() {
     assert_eq!(array.next_position(1), Some(3));
 }
 
+#[test]
+fn distinct_string_entries_preserve_order_and_append_from_zero() {
+    for size in [1, 8, 9] {
+        let mut map = PhpArray::build_distinct(size, |entries| {
+            for i in 0..size {
+                entries.push(ks(&format!("field{i}")), vi(i as i64));
+            }
+        });
+        assert_eq!(map.next_free_index(), None);
+        for (i, (key, value)) in map.iter().enumerate() {
+            assert_eq!(key, ks(&format!("field{i}")));
+            assert_eq!(value, &vi(i as i64));
+            assert_eq!(map.get(&key), Some(value));
+        }
+        map.push(vi(42)).unwrap();
+        assert_eq!(map.get_int(0), Some(&vi(42)));
+    }
+}
+
 /// Entries pushed in order, with their keys distinct, become the array as
 /// they are: a map in their order, a list when the keys are 0, 1, 2, and the
 /// next free key after the largest integer key.

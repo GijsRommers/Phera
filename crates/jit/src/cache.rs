@@ -272,6 +272,7 @@ mod tests {
         let result = cache.run(
             Dispatch::default(),
             Request {
+                function: None,
                 code,
                 ip: 0,
                 slots: &slots,
@@ -296,6 +297,46 @@ mod tests {
             assert_eq!(execute(cache, code), None);
         }
         assert_eq!(execute(cache, code), Some(100 + rhs));
+    }
+
+    #[test]
+    fn eviction_releases_live_code() {
+        // Process counters also include other tests' workers.
+        if std::env::var_os("PHERA_TEST_EVICTION_CHILD").is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("eviction_releases_live_code")
+                .env("PHERA_TEST_EVICTION_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(child.success());
+            return;
+        }
+        let mut cache = Cache::new(1, MAX_BYTES);
+        for n in 1..=2 {
+            warm(&mut cache, &code(n), n.into());
+            assert_eq!(crate::live_code(), (1, cache.bytes));
+        }
+        cache.evict();
+        assert_eq!(crate::live_code(), (0, 0));
+    }
+
+    #[test]
+    fn only_four_consecutive_misses_defer_eight_probes() {
+        let mut cache = Cache::new(1, MAX_BYTES);
+        let code = code(3);
+        warm(&mut cache, &code, 3);
+        let site = cache.locate(&code, 0).unwrap();
+        for _ in 0..3 {
+            cache.miss(site);
+        }
+        assert_eq!(execute(&mut cache, &code), Some(103));
+        for _ in 0..4 {
+            cache.miss(site);
+        }
+        for _ in 0..8 {
+            assert_eq!(execute(&mut cache, &code), None);
+        }
+        assert_eq!(execute(&mut cache, &code), Some(103));
     }
 
     #[test]

@@ -489,7 +489,7 @@ fn str_append_helper<const DUE: bool>(
 ) -> bool {
     let lt = t[loc];
     let rt = t[src];
-    let mut stack_buf = [0u8; 32];
+    let mut stack_buf = [0u8; 20];
     let rhs_bytes: &[u8] = if rt == TAG_CONST {
         match consts.get(v[src] as usize) {
             Some(Value::InternedStr(s)) => s.as_bytes(),
@@ -504,35 +504,73 @@ fn str_append_helper<const DUE: bool>(
         match heap.get(r_idx) {
             Some(Some(Value::InternedStr(s))) => s.as_bytes(),
             Some(Some(Value::String(s))) => {
-                let bytes = s.as_bytes().to_vec();
-                return str_append_owned_bytes(
-                    t, v, loc, &bytes, has_heap, heap, free_heap, consts,
-                );
+                // Another handle, as the left operand is in the same heap.
+                let right = s.clone();
+                let held = v[loc] as usize;
+                // A text joined to nothing is shared, not copied.
+                if lt == TAG_CONST && consts.get(held).is_some_and(is_empty_text) {
+                    let slot = dynamic_calls::put(heap, free_heap, Value::String(right));
+                    (t[loc], v[loc]) = (TAG_HEAP, u64::from(slot));
+                    *has_heap = true;
+                    return true;
+                }
+                if lt == TAG_HEAP
+                    && let Some(Some(left)) = heap.get_mut(held)
+                    && is_empty_text(left)
+                {
+                    *left = Value::String(right);
+                    return true;
+                }
+                let bytes = right.as_bytes();
+                return str_append_owned_bytes(t, v, loc, bytes, has_heap, heap, free_heap, consts);
             }
             _ => return false,
         }
-    } else if rt == TAG_INT {
-        let n = v[src] as i64;
-        let neg = n < 0;
-        let mut mag = n.unsigned_abs();
-        let mut pos = stack_buf.len();
-        loop {
-            pos -= 1;
-            stack_buf[pos] = b'0' + (mag % 10) as u8;
-            mag /= 10;
-            if mag == 0 {
-                break;
-            }
-        }
-        if neg {
-            pos -= 1;
-            stack_buf[pos] = b'-';
-        }
-        &stack_buf[pos..]
     } else {
-        return false;
+        match scalar_text(rt, v[src], &mut stack_buf) {
+            Some(text) => text,
+            None => return false,
+        }
     };
     str_append_owned_bytes(t, v, loc, rhs_bytes, has_heap, heap, free_heap, consts)
+}
+
+#[inline(always)]
+fn is_empty_text(value: &Value) -> bool {
+    match value {
+        Value::InternedStr(text) => text.as_bytes().is_empty(),
+        Value::String(text) => text.as_bytes().is_empty(),
+        _ => false,
+    }
+}
+
+/// The text of an integer, a boolean or null. A float's depends on the
+/// `precision` setting.
+#[inline]
+pub(crate) fn scalar_text(tag: u8, bits: u64, digits: &mut [u8; 20]) -> Option<&[u8]> {
+    match tag {
+        TAG_INT => {
+            let integer = bits as i64;
+            let mut rest = integer.unsigned_abs();
+            let mut start = digits.len();
+            loop {
+                start -= 1;
+                digits[start] = b'0' + (rest % 10) as u8;
+                rest /= 10;
+                if rest == 0 {
+                    break;
+                }
+            }
+            if integer < 0 {
+                start -= 1;
+                digits[start] = b'-';
+            }
+            Some(&digits[start..])
+        }
+        TAG_BOOL if bits != 0 => Some(b"1"),
+        TAG_BOOL | TAG_NULL => Some(b""),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -550,6 +588,9 @@ fn str_append_owned_bytes<const DUE: bool>(
     if lt == TAG_HEAP {
         let idx = v[loc] as usize;
         match heap.get_mut(idx) {
+            // Nothing joined to a text leaves it as it is, also when it is
+            // shared.
+            Some(Some(Value::String(_) | Value::InternedStr(_))) if rhs_bytes.is_empty() => true,
             Some(Some(Value::String(s))) => {
                 s.push_bytes(rhs_bytes);
                 true
@@ -558,37 +599,34 @@ fn str_append_owned_bytes<const DUE: bool>(
                 let Value::InternedStr(s) = *slot else {
                     unreachable!()
                 };
-                let mut buf = Vec::with_capacity(s.len() + rhs_bytes.len());
-                buf.extend_from_slice(s.as_bytes());
-                buf.extend_from_slice(rhs_bytes);
-                *slot = Value::String(PhpString::from(buf));
+                *slot = Value::String(PhpString::concat(s.as_bytes(), rhs_bytes));
                 true
             }
             _ => false,
         }
-    } else if lt == TAG_CONST {
-        let lhs_bytes = match consts.get(v[loc] as usize) {
-            Some(Value::InternedStr(s)) => s.as_bytes(),
-            Some(Value::String(s)) => s.as_bytes(),
-            _ => return false,
-        };
-        let mut buf = Vec::with_capacity(lhs_bytes.len() + rhs_bytes.len());
-        buf.extend_from_slice(lhs_bytes);
-        buf.extend_from_slice(rhs_bytes);
-        let idx = if let Some(slot) = free_heap.pop() {
-            heap[slot as usize] = Some(Value::String(PhpString::from(buf)));
-            slot
+    } else {
+        let mut digits = [0u8; 20];
+        let lhs_bytes = if lt == TAG_CONST {
+            match consts.get(v[loc] as usize) {
+                Some(Value::InternedStr(_) | Value::String(_)) if rhs_bytes.is_empty() => {
+                    return true;
+                }
+                Some(Value::InternedStr(s)) => s.as_bytes(),
+                Some(Value::String(s)) => s.as_bytes(),
+                _ => return false,
+            }
         } else {
-            let slot = heap.len() as u32;
-            heap.push(Some(Value::String(PhpString::from(buf))));
-            slot
+            match scalar_text(lt, v[loc], &mut digits) {
+                Some(text) => text,
+                None => return false,
+            }
         };
+        let joined = Value::String(PhpString::concat(lhs_bytes, rhs_bytes));
+        let idx = dynamic_calls::put(heap, free_heap, joined);
         t[loc] = TAG_HEAP;
         v[loc] = u64::from(idx);
         *has_heap = true;
         true
-    } else {
-        false
     }
 }
 
@@ -4597,9 +4635,9 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     }
                     ip += 1;
                 }
-                Op::ClassConst => {
+                Op::NewValue => {
                     let scope = prop_scope!(cur_oop!());
-                    if !oop::class_const_fast(scope, &mut window!(), *op) {
+                    if !oop::new_value(scope, &mut window!(), *op) {
                         break 'frame_loop;
                     }
                     ip += 1;
@@ -5582,7 +5620,8 @@ fn callees_of<const DUE: bool>(
     let mut callees = Vec::with_capacity(waiting.len());
     for (caller, entered) in waiting.iter().zip(entered.chain([running.entered])) {
         let call = call_of(table, caller);
-        callees.push(if call.op != Op::CallDynamic {
+        let of_method = call.b >= compiled(table, caller.function).reg_count;
+        callees.push(if call.op != Op::CallDynamic || of_method {
             None
         } else if entered.keeps_closure() {
             kept.next()
@@ -5645,6 +5684,7 @@ fn materialize_deopt<const DUE: bool>(
         .copied()
         .map(|i| i as usize)
         .unwrap_or(cur_fn.bc_to_fast.len());
+    dynamic_calls::give_back(fast_stack, cur_fn, cur_base, cur_fast_ip);
 
     let saved: Vec<FastFrame> = std::mem::take(&mut fast_stack.frames);
     fast_stack.own_borrowed(&saved, (running.base, running.entered));

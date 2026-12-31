@@ -15,34 +15,10 @@ use crate::receiver;
 
 pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
     direct: Some(phera_extension_api::DirectDimensions {
-        read: |storage, offset| {
-            let Value::Object(object) = offset else {
-                return None;
-            };
-            crate::native_state::read_present(storage, |data: &super::Storage| {
-                data.entries
-                    .get_handle(object.id)
-                    .map(|entry| crate::native_state::copy_value(&entry.info))
-            })
-        },
-        write: |storage, offset, info| {
-            let Value::Object(object) = offset else {
-                return false;
-            };
-            crate::native_state::update_present(storage, |data: &mut super::Storage| {
-                data.entries
-                    .attach_handle(object, crate::native_state::copy_value(info));
-                Some(())
-            })
-            .is_some()
-        },
-        exists: Some(|storage, offset| {
-            let Value::Object(object) = offset else {
-                return None;
-            };
-            read(storage, |data| data.entries.get_handle(object.id).is_some()).ok()
-        }),
-        unset: None,
+        read: direct_get,
+        write: direct_set,
+        exists: Some(direct_exists),
+        unset: Some(|storage, offset| direct_unset(storage, offset, false)),
         update: None,
     }),
     reference: None,
@@ -62,6 +38,80 @@ pub(super) const HANDLERS: NativeDimensions = NativeDimensions {
         )
     },
 };
+
+/// The information of an object by its handle. A storage that orders by a
+/// `getHash()` of its own has no handles, so that these find nothing in it.
+fn direct_get(storage: &Object, offset: &Value) -> Option<Value> {
+    let Value::Object(object) = offset else {
+        return None;
+    };
+    crate::native_state::read_present(storage, |data: &super::Storage| {
+        data.entries
+            .get_handle(object.id)
+            .map(|entry| crate::native_state::copy_value(&entry.info))
+    })
+}
+
+fn direct_exists(storage: &Object, offset: &Value) -> Option<bool> {
+    let Value::Object(object) = offset else {
+        return None;
+    };
+    read(storage, |data| data.entries.get_handle(object.id).is_some()).ok()
+}
+
+fn direct_set(storage: &Object, offset: &Value, info: &Value) -> bool {
+    let Value::Object(object) = offset else {
+        return false;
+    };
+    crate::native_state::update_or_start(storage, |data: &mut super::Storage| {
+        data.entries
+            .attach_handle(object, crate::native_state::copy_value(info));
+        Some(())
+    })
+    .is_some()
+}
+
+/// The entry is dropped after the storage is free again, since that can be
+/// the end of the object or its information.
+fn direct_unset(storage: &Object, offset: &Value, rewind: bool) -> bool {
+    let Value::Object(object) = offset else {
+        return false;
+    };
+    detach(storage, &Key::Handle(object.id), rewind).is_ok()
+}
+
+/// The methods ask `getHash()`, which only a subclass can replace.
+fn has_native_hash(storage: &Object) -> bool {
+    storage.class.name() == CLASS
+}
+
+pub(super) fn direct_offset_exists(storage: &Object, args: &[Option<Value>]) -> Option<Value> {
+    if !has_native_hash(storage) {
+        return None;
+    }
+    direct_exists(storage, args.first()?.as_ref()?).map(Value::Bool)
+}
+
+pub(super) fn direct_offset_get(storage: &Object, args: &[Option<Value>]) -> Option<Value> {
+    if !has_native_hash(storage) {
+        return None;
+    }
+    direct_get(storage, args.first()?.as_ref()?)
+}
+
+pub(super) fn direct_offset_set(storage: &Object, args: &[Option<Value>]) -> Option<Value> {
+    let (object, info) = match args {
+        [Some(object)] => (object, &Value::Null),
+        [Some(object), Some(info)] => (object, info),
+        _ => return None,
+    };
+    (has_native_hash(storage) && direct_set(storage, object, info)).then_some(Value::Null)
+}
+
+pub(super) fn direct_offset_unset(storage: &Object, args: &[Option<Value>]) -> Option<Value> {
+    (has_native_hash(storage) && direct_unset(storage, args.first()?.as_ref()?, true))
+        .then_some(Value::Null)
+}
 
 fn object(value: Value, method: &str) -> Result<Shared<Object>, NativeError> {
     let value = value.deref();

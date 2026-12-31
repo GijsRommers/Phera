@@ -1,9 +1,12 @@
 # Phera runtime JIT
 
 The CLI enables the VM's `runtime-jit` feature on x86-64 and AArch64 with
-64-bit pointers. It works for scripts and each worker of `phera serve`.
-`PHERA_JIT=0` disables runtime compilation. `PHERA_JIT_TRACE=1` writes
-compilation times, exits, evictions and rejected hot positions to stderr. With the
+64-bit pointers. It is on for scripts. The workers of `phera serve`
+compile only with `PHERA_JIT=1`, because on web pages the attempts cost
+more than the compiled code saves
+([decision](../../docs/decisions/2026-12-30-the-server-compiles-only-when-asked.md)).
+`PHERA_JIT=0` disables runtime compilation everywhere.
+`PHERA_JIT_TRACE=1` writes compilation times, exits, evictions and rejected hot positions to stderr. With the
 JIT disabled the worker skips runtime candidate selection, and ordinary
 Tier 2 transitions bypass the native call boundary. An embedded AOT
 image can still supply its own compiled entries.
@@ -193,8 +196,27 @@ integer add, subtract or multiply can inline its callee. The actual
 send registers determine argument order and duplication. Other sends
 use ordinary VM argument handling. Cross-file forwards resolve the live
 declaration on every entry, including calls made before the first include.
-The original PHP return remains in the VM. Hybrid builds omit this
-projection and retain their live site checks.
+The original PHP return remains in the VM.
+
+Both strict and hybrid builds also use open-world predictions. Class
+layouts suggest a slot number. Native storage types and PHPDoc can
+select a floating-point tag test. The live property cache must still
+match the current class, scope, readability and slot. The generated
+arithmetic checks the actual tags and exits on a mismatch. A stale
+annotation can cost a fast path but cannot change a PHP value.
+
+A predicted method can inline only a complete, pure integer forward.
+The live receiver and scope must match the dispatch record and its
+target must own the exact pinned bytecode. The expression uses no
+receiver state. The binder can omit a repeated parameter mask scan
+when every operand comes from an integer parameter and the callee has
+a fixed, by-value integer signature. Overflow resumes at the call.
+No analyzer or PHPDoc lookup runs during a request.
+
+Strict packages leave a single literal load after class declarations in
+the VM. The build still emits and validates these entries, so the build
+summary counts them. Set `PHERA_AOT_DECLARATIONS=1` to enable them in
+the same executable for comparison. Hybrid dispatch is unchanged.
 
 ### Packaging and publication
 

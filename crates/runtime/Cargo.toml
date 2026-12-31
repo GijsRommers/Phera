@@ -11,6 +11,7 @@ phera-parser.workspace = true
 phera-ext-reflection.workspace = true
 phera-ext-redis.workspace = true
 phera-ext-grpc.workspace = true
+phera-ext-s3.workspace = true
 phera-dotenv.workspace = true
 phera-aot.workspace = true
 phera-bytecode.workspace = true

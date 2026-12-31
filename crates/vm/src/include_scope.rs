@@ -7,7 +7,11 @@ use phera_bytecode::{CompiledUnit, Reg};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
-use crate::{Vm, calls::frame::FrameView};
+use crate::{
+    Vm,
+    calls::frame::FrameView,
+    code_table::{FunctionIndex, TopLevel},
+};
 
 /// A callee register and its shared caller reference cell.
 pub(crate) struct ScopeBinding {
@@ -43,8 +47,17 @@ impl Vm {
         self.publish_declaration_warnings(&unit);
         self.declare_included_functions(&unit)?;
         let function = self.code.load(&unit);
+        if let Some(destination) = destination
+            && self.declares_without_running(&unit, function)
+        {
+            self.set(destination, Value::Int(1));
+            return Ok(());
+        }
         self.hoist_classes(&unit, function)?;
-        let bindings = self.include_bindings(&unit)?;
+        let bindings = match self.only_declares(function) && !self.in_global_scope() {
+            true => Vec::new(),
+            false => self.include_bindings(&unit)?,
+        };
         let context = self.current().and_then(|frame| frame.method());
         let kind = if let Some(context) = &context {
             self.code.set_declaring_class(function, context.scope.index);
@@ -79,6 +92,37 @@ impl Vm {
             self.registers.one_mut(base + register.index())[0] = value;
         }
         Ok(())
+    }
+
+    /// Whether the top-level code of a file only declares classes, so that no
+    /// variable of the including code can be read or written in it. (A
+    /// debugger shows them.) Global variables move along all the same: the
+    /// innermost file's frame is where an autoloader's `global $x` finds
+    /// them.
+    fn only_declares(&self, file: FunctionIndex) -> bool {
+        self.debugger.is_none() && self.code.top_level(file) != TopLevel::Code
+    }
+
+    /// Does what the top-level code of an included file does, without a frame
+    /// for it: when that is nothing, or the declaration of a class that an
+    /// earlier request of the worker linked and that is the same class here.
+    /// Such a class declares without a diagnostic and calls no autoloader, so
+    /// no PHP code can see that the file has no frame. `false` has done
+    /// nothing.
+    fn declares_without_running(
+        &mut self,
+        unit: &std::sync::Arc<CompiledUnit>,
+        file: FunctionIndex,
+    ) -> bool {
+        // Declaring the functions can have reported something.
+        if self.debugger.is_some() || !self.error_handlers.pending.is_empty() {
+            return false;
+        }
+        match self.code.top_level(file) {
+            TopLevel::Nothing => true,
+            TopLevel::One(class) => self.declare_known_class(unit, file, class),
+            TopLevel::Several | TopLevel::Code => false,
+        }
     }
 
     /// Included locals and dynamic caller names must refer to the same cells before execution.
@@ -162,7 +206,10 @@ impl Vm {
             return Ok(());
         }
         let global = self.in_global_scope();
-        let entries = scope_entries(frame, &self.registers);
+        let entries = match !global && self.only_declares(frame.frame.function) {
+            true => Vec::new(),
+            false => scope_entries(frame, &self.registers),
+        };
         let frame = self
             .call_stack
             .pop()

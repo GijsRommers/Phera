@@ -302,6 +302,21 @@ fn resolve(mut parsed: State, base: ZoneKind, explicit: Option<ZoneKind>) -> Ins
     Instant::from_parsed(&parsed, zone, base_civil, daylight)
 }
 
+/// `createFromTimestamp()` of an integer. A float has a range to check.
+pub(super) fn quiet_from_timestamp(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    _: This<'_>,
+    class: &str,
+    args: &[Option<Value>],
+) -> Option<Value> {
+    let [Some(Value::Int(timestamp))] = args else {
+        return None;
+    };
+    let object = env.allocate(class)?;
+    Instant::new(*timestamp, 0, ZoneKind::Fixed(0)).initialize(&object);
+    Some(Value::Object(object))
+}
+
 pub fn from_timestamp(
     context: &mut dyn Context,
     arguments: &[Value],

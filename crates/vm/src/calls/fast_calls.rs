@@ -953,10 +953,12 @@ impl Machine<'_> {
         let Some(callee) = self.stack.top_callee() else {
             return false;
         };
-        // `spl_object_id($object)`: an object needs no coercion, and the
-        // batch loop answers the call (`Vm::object_id_call`).
+        // `spl_object_id($object)` and `spl_object_hash($object)`: an object
+        // needs no coercion, and the batch loop answers the call
+        // (`Vm::object_id_call`).
         if let CallTarget::Intrinsic(crate::intrinsics::Intrinsic::Class(
-            crate::class_intrinsics::ClassFunction::ObjectId,
+            crate::class_intrinsics::ClassFunction::ObjectId
+            | crate::class_intrinsics::ClassFunction::ObjectHash,
         )) = callee.target
         {
             return index == 0 && matches!(value, Value::Object(_));

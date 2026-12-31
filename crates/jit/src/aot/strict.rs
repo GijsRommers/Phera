@@ -1,4 +1,4 @@
-//! Strict-only facts that don't survive PHB assembly. Store physical unit
+//! Build-only predictions and strict facts. Store physical unit
 //! numbers, keeping the CLI and web worlds of a dual-target image separate.
 use super::{Code, Function, I};
 use phera_analyzer::sound::{
@@ -18,23 +18,22 @@ pub struct Projection {
 #[derive(Default)]
 pub(super) struct Unit {
     pub slots: Vec<(u32, FixedSlot)>,
-    pub forwards: Vec<(u32, FunctionRef)>,
+    // Sparse by function ordinal, with bitsets for parameter registers and property PCs.
+    pub floats: Vec<(u32, u32, u64)>,
+    // The final bit distinguishes a prediction from a sealed target for --explain.
+    pub forwards: Vec<(u32, FunctionRef, bool)>,
 }
 
 impl Projection {
+    #[cold]
     pub fn capture(primary: &AnalyzedWorld, cli: Option<&AnalyzedWorld>) -> Self {
         let mut projection = Self::default();
-        if primary.program_facts.mode != BuildMode::Strict {
-            return projection;
-        }
         let stride = if cli.is_some() { 2 } else { 1 };
         projection
             .units
             .resize_with(primary.units.len() * stride, Unit::default);
         for (variant, world) in std::iter::once(primary).chain(cli).enumerate() {
-            if world.program_facts.mode != BuildMode::Strict {
-                continue;
-            }
+            let strict = world.program_facts.mode == BuildMode::Strict;
             let physical: Vec<_> = world
                 .units
                 .iter()
@@ -56,37 +55,51 @@ impl Projection {
                         unit: UnitRef(i as u32),
                         function: j as u32 + 1,
                     };
-                    let Ok(summary) = world.native.summary(at) else {
-                        continue;
+                    let sealed = if strict && let Ok(summary) = world.native.summary(at) {
+                        hints.slots.extend(
+                            world
+                                .native
+                                .slots(at)
+                                .filter(|s| !s.write)
+                                .map(|s| (at.function, s)),
+                        );
+                        sealed_forward(world, at, f, summary.shape)
+                    } else {
+                        None
                     };
-                    hints.slots.extend(
-                        world
-                            .native
-                            .slots(at)
-                            .filter(|s| !s.write)
-                            .map(|s| (at.function, s)),
-                    );
-                    let Shape::Forward(mut target) = summary.shape else {
-                        continue;
-                    };
-                    if !world.native.summary(target).is_ok_and(|s| s.inlineable()) {
-                        continue;
-                    }
-                    if matches!(f.instructions.first(), Some(I::CallMethod { .. }))
-                        && sealed(world, at, f) != Some(target)
+                    super::guarded::predict(world, at, f, hints);
+                    if let Some(mut target) =
+                        sealed.or_else(|| super::guarded::forward(world, at, f))
+                        && let Some(id) = physical[target.unit.0 as usize]
                     {
-                        continue;
+                        target.unit = UnitRef(id as u32);
+                        hints.forwards.push((at.function, target, sealed.is_none()));
                     }
-                    let Some(id) = physical[target.unit.0 as usize] else {
-                        continue;
-                    };
-                    target.unit = UnitRef(id as u32);
-                    hints.forwards.push((at.function, target));
                 }
             }
         }
         projection
     }
+}
+
+fn sealed_forward(
+    world: &AnalyzedWorld,
+    at: FunctionRef,
+    f: &Function,
+    shape: Shape,
+) -> Option<FunctionRef> {
+    let Shape::Forward(target) = shape else {
+        return None;
+    };
+    if !world.native.summary(target).ok()?.inlineable() {
+        return None;
+    }
+    if matches!(f.instructions.first(), Some(I::CallMethod { .. }))
+        && sealed(world, at, f) != Some(target)
+    {
+        return None;
+    }
+    Some(target)
 }
 
 fn sealed(world: &AnalyzedWorld, at: FunctionRef, f: &Function) -> Option<FunctionRef> {
@@ -127,6 +140,14 @@ fn sealed(world: &AnalyzedWorld, at: FunctionRef, f: &Function) -> Option<Functi
 /// Return, so a failed checked operation exits at the original call (IP 0).
 /// The summary proves the shape but carries no argument permutation.
 pub(super) fn inline(f: &Function, target: &Function) -> Option<Code> {
+    let (len, operation) = operation(f, target)?;
+    let mut code = f.instructions.clone();
+    code[..len].fill(I::Nop);
+    code[0] = operation;
+    Some(code)
+}
+
+pub(super) fn operation(f: &Function, target: &Function) -> Option<(usize, I)> {
     let body = |f: &Function| {
         f.instructions.len() - usize::from(matches!(f.instructions.last(), Some(I::ReturnNull)))
     };
@@ -134,6 +155,15 @@ pub(super) fn inline(f: &Function, target: &Function) -> Option<Code> {
         return None;
     };
     let args = match call {
+        [
+            I::CallDirect {
+                args,
+                count: 1,
+                by_copy: true,
+                result: CallResult::Used,
+                ..
+            },
+        ] if target.parameters.len() == 1 => [*args, *args],
         [
             I::CallDirect {
                 args,
@@ -199,8 +229,5 @@ pub(super) fn inline(f: &Function, target: &Function) -> Option<Code> {
         },
         _ => return None,
     };
-    let mut code = f.instructions.clone();
-    code[..call.len()].fill(I::Nop);
-    code[0] = operation;
-    Some(code)
+    Some((call.len(), operation))
 }

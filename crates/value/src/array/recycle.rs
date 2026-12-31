@@ -160,6 +160,25 @@ mod tests {
     }
 
     #[test]
+    fn small_union_charges_each_growth_once_and_skips_duplicate_keys() {
+        let _guard = ActiveGuard::enter(Rc::new(Cell::new(BudgetSnapshot::new(65536))));
+        let mut dst = PhpArray::with_map_capacity(1);
+        dst.insert(ArrayKey::str("a"), Value::Int(42));
+        let mut src = PhpArray::with_map_capacity(SCAN_LIMIT);
+        src.insert(ArrayKey::str("a"), Value::Int(0));
+        for key in 1..SCAN_LIMIT as i64 {
+            src.insert(ArrayKey::Int(key), Value::Int(key));
+        }
+        dst.merge_missing(&src);
+        assert_eq!(dst.len(), SCAN_LIMIT);
+        assert_eq!(dst.get(&ArrayKey::str("a")), Some(&Value::Int(42)));
+        assert_eq!(dst.next_free_index(), Some(SCAN_LIMIT as i64));
+        assert_eq!(active_used(), (src.heap_bytes() + dst.heap_bytes()) as u64);
+        drop((src, dst));
+        assert_eq!(active_used(), 0);
+    }
+
+    #[test]
     fn releasing_a_small_array_does_not_keep_nested_owners_alive() {
         let child = crate::Shared::new(PhpArray::new());
         let weak = crate::Shared::downgrade(&child);

@@ -1,14 +1,20 @@
 //! Automatic checkpoints are local to the worker and its immutable environment.
 //! There is no stale serving or class warmup for these checkpoints.
-use crate::{cache::FileStamp, worker_code_cache::WorkerCodeCache};
+//!
+//! The included files are checked as often as opcache checks a script:
+//! never with `opcache.validate_timestamps=0`, else once per
+//! `opcache.revalidate_freq`. What the script itself asked the filesystem
+//! (`file_exists`) is asked again before every fork.
+use crate::{WebWorker, cache::FileStamp, worker_code_cache::WorkerCodeCache};
 use phera_bytecode::CompiledUnit;
-use phera_vm::{Snapshot, Vm};
+use phera_vm::{IncludeCachePolicy, Snapshot, Vm};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Instant,
 };
 
 #[derive(Default)]
@@ -25,6 +31,9 @@ struct Ready {
     files: Vec<(PathBuf, FileStamp)>,
     directories: Vec<PathBuf>,
     cwd: PathBuf,
+    policy: IncludeCachePolicy,
+    /// When the files and directories were last found unchanged.
+    checked: Cell<Instant>,
 }
 
 impl WorkerPrefix {
@@ -38,7 +47,7 @@ impl WorkerPrefix {
     pub(crate) fn prepare(
         &self,
         script: &Path,
-        code: &WorkerCodeCache,
+        worker: &WebWorker,
     ) -> Option<(Arc<CompiledUnit>, Box<Vm>)> {
         let mut slot = self.0.borrow_mut();
         if slot.as_ref().is_none_or(|e| e.script != script) {
@@ -56,9 +65,12 @@ impl WorkerPrefix {
         {
             return Some((unit, vm));
         }
+        // The request runs the files again. The code cache checks each by the
+        // same settings, so an edit does not show earlier because something
+        // else ended the checkpoint.
         entry.ready = None;
         entry.tried = None;
-        code.invalidate_paths();
+        worker.server_storage.borrow_mut().clear();
         None
     }
 
@@ -77,20 +89,40 @@ impl WorkerPrefix {
         &self,
         script: &Path,
         (snapshot, paths): (Snapshot, Vec<PathBuf>),
-        cache: &WorkerCodeCache,
+        worker: &WebWorker,
+        policy: IncludeCachePolicy,
     ) {
-        let Some(ready) = Ready::new(snapshot, paths, cache) else {
-            cache.invalidate_paths();
-            return;
-        };
-        if let Some(entry) = self.0.borrow_mut().as_mut().filter(|e| e.script == script) {
-            entry.ready = Some(ready);
+        let mut slot = self.0.borrow_mut();
+        let entry = slot.as_mut().filter(|e| e.script == script);
+        let ready = Ready::new(snapshot, paths, &worker.code, policy);
+        // An edited file: until the interval ends, the worker runs the code
+        // from before the edit. A later request can keep a checkpoint.
+        let edited = policy.validate_timestamps
+            && ready.as_ref().is_some_and(|ready| !ready.files_unchanged());
+        let ready = ready.filter(|ready| {
+            !edited
+                && (!policy.validate_timestamps || ready.directories_unchanged())
+                && ready.valid()
+        });
+        if ready.is_none() {
+            worker.server_storage.borrow_mut().clear();
+        }
+        if let Some(entry) = entry {
+            if edited {
+                entry.tried = None;
+            }
+            entry.ready = ready;
         }
     }
 }
 
 impl Ready {
-    fn new(snapshot: Snapshot, paths: Vec<PathBuf>, cache: &WorkerCodeCache) -> Option<Self> {
+    fn new(
+        snapshot: Snapshot,
+        paths: Vec<PathBuf>,
+        cache: &WorkerCodeCache,
+        policy: IncludeCachePolicy,
+    ) -> Option<Self> {
         let cwd = std::env::current_dir().ok()?;
         let mut revisions = HashMap::new();
         for (file, id) in snapshot.prefix_revisions() {
@@ -125,27 +157,50 @@ impl Ready {
         if seen.len() != revisions.len() {
             return None;
         }
-        let ready = Self {
+        Some(Self {
             snapshot: Rc::new(snapshot),
             files,
             directories: directories.into_iter().collect(),
             cwd,
-        };
-        ready.valid().then_some(ready)
+            policy,
+            checked: Cell::new(Instant::now()),
+        })
     }
 
     fn valid(&self) -> bool {
-        // Check the spelling too. Retargeting a directory symlink can change
-        // __FILE__ even when the new target is a hard link to the same inode.
         std::env::current_dir().ok().as_ref() == Some(&self.cwd)
             && self.snapshot.prefix_dependencies_valid()
-            && self
-                .directories
-                .iter()
-                .all(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
-            && self
-                .files
-                .iter()
-                .all(|(path, stamp)| stamp.unchanged_file(path))
+            && self.files_current()
+    }
+
+    /// Whether the files may be used without another look, or pass one.
+    fn files_current(&self) -> bool {
+        if !self.policy.validate_timestamps {
+            return true;
+        }
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(self.checked.get());
+        if elapsed < self.policy.revalidate_freq && !self.policy.revalidate_path {
+            return true;
+        }
+        let unchanged = self.directories_unchanged() && self.files_unchanged();
+        if unchanged {
+            self.checked.set(now);
+        }
+        unchanged
+    }
+
+    /// Checks the spelling too. Retargeting a directory symlink can change
+    /// `__FILE__` even when the new target is a hard link to the same inode.
+    fn directories_unchanged(&self) -> bool {
+        self.directories
+            .iter()
+            .all(|path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
+    }
+
+    fn files_unchanged(&self) -> bool {
+        self.files
+            .iter()
+            .all(|(path, stamp)| stamp.unchanged_file(path))
     }
 }

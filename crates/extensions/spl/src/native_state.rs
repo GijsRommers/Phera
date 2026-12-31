@@ -93,7 +93,7 @@ pub(crate) fn update_state<T: Default + 'static, R>(
 }
 
 /// Copy an element by value. Only a PHP reference requires a cell borrow.
-#[inline]
+#[inline(always)]
 pub(crate) fn copy_value(value: &Value) -> Value {
     match value {
         Value::Reference(cell) => cell.borrow().duplicate(),
@@ -140,6 +140,21 @@ pub(crate) fn update_present<T: 'static, R>(
 ) -> Option<R> {
     let mut data = object.native.try_borrow_mut().ok()?;
     let state = data.as_deref_mut()?.downcast_mut::<Stored<T>>()?;
+    object.note_native_write();
+    change(state.0.as_mut()?)
+}
+
+/// [`update_present`] that starts with the default state, for the first
+/// write to a new container.
+#[inline]
+pub(crate) fn update_or_start<T: Default + 'static, R>(
+    object: &Object,
+    change: impl FnOnce(&mut T) -> Option<R>,
+) -> Option<R> {
+    let mut data = object.native.try_borrow_mut().ok()?;
+    let state = data
+        .get_or_insert_with(|| Box::new(Stored(Some(T::default()))))
+        .downcast_mut::<Stored<T>>()?;
     object.note_native_write();
     change(state.0.as_mut()?)
 }

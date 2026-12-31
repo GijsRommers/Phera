@@ -54,11 +54,23 @@ pub(crate) fn register(registry: &mut Registry) {
                     .with_direct(methods::push_direct)
                     .tentative_return("void"),
                 Method::public("unshift", &[VALUE], methods::unshift).tentative_return("void"),
-                Method::public("top", &[], methods::top).tentative_return("mixed"),
-                Method::public("bottom", &[], methods::bottom).tentative_return("mixed"),
+                Method::public("top", &[], methods::top)
+                    .with_reading_direct(|list, _| methods::last(list))
+                    .tentative_return("mixed"),
+                Method::public("bottom", &[], methods::bottom)
+                    .with_reading_direct(|list, _| methods::first(list))
+                    .tentative_return("mixed"),
                 Method::public("__debugInfo", &[], methods::debug_info).tentative_return("array"),
-                Method::public("count", &[], methods::count).tentative_return("int"),
-                Method::public("isEmpty", &[], methods::is_empty).tentative_return("bool"),
+                Method::public("count", &[], methods::count)
+                    .with_reading_direct(|list, _| methods::stored_count(list).ok().map(Value::Int))
+                    .tentative_return("int"),
+                Method::public("isEmpty", &[], methods::is_empty)
+                    .with_reading_direct(|list, _| {
+                        methods::stored_count(list)
+                            .ok()
+                            .map(|count| Value::Bool(count == 0))
+                    })
+                    .tentative_return("bool"),
                 Method::public("setIteratorMode", &[MODE], methods::set_mode)
                     .tentative_return("int"),
                 Method::public("getIteratorMode", &[], methods::get_mode).tentative_return("int"),

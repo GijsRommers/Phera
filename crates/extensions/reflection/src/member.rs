@@ -38,28 +38,30 @@ pub(crate) fn register(registry: &mut Registry) {
                     |c, o, a| construct(c, o, a, MemberKind::Constant),
                 )
                 .with_ready(|c, o, a| construct_loaded(c, o, a, MemberKind::Constant)),
-                MethodEntry::public("getName", &[], |_, o, _| {
-                    data(o, |m| Value::from(m.name.as_str()))
-                }),
-                MethodEntry::public("getModifiers", &[], |_, o, _| {
-                    data(o, |m| Value::Int(m.modifiers))
-                }),
-                MethodEntry::public("isPublic", &[], |_, o, _| has_modifier(o, 1)),
-                MethodEntry::public("isProtected", &[], |_, o, _| has_modifier(o, 2)),
-                MethodEntry::public("isPrivate", &[], |_, o, _| has_modifier(o, 4)),
-                MethodEntry::public("isEnumCase", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(m.enum_case))
-                })
-                .returning("bool"),
-                MethodEntry::public("isFinal", &[], |_, o, _| has_modifier(o, 32)),
-                MethodEntry::public("getDocComment", &[], |_, o, _| doc(o)),
+                getter!("getName", |m: &Rc<MemberInfo>| Value::from(m.name.as_str())),
+                getter!("getModifiers", |m: &Rc<MemberInfo>| Value::Int(m.modifiers)),
+                getter!("isPublic", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 1 != 0
+                )),
+                getter!("isProtected", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 2 != 0
+                )),
+                getter!("isPrivate", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 4 != 0
+                )),
+                getter!("isEnumCase", |m: &Rc<MemberInfo>| Value::Bool(m.enum_case))
+                    .returning("bool"),
+                getter!("isFinal", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.modifiers & 32 != 0
+                )),
+                getter!("getDocComment", |m: &Rc<MemberInfo>| doc_comment(m)),
                 MethodEntry::public("getValue", &[], |c, o, _| {
                     let member = reflected(o)?;
                     engine(c)?.reflect_class_constant(&member.class, &member.name)
                 }),
-                MethodEntry::public("hasType", &[], |_, o, _| {
-                    data(o, |m| Value::Bool(m.declared_type.is_some()))
-                }),
+                getter!("hasType", |m: &Rc<MemberInfo>| Value::Bool(
+                    m.declared_type.is_some()
+                )),
                 MethodEntry::public("getType", &[], |c, o, _| {
                     crate::types::make(c, reflected(o)?.declared_type.as_ref())
                 }),
@@ -72,7 +74,14 @@ pub(crate) fn register(registry: &mut Registry) {
                         )
                     })
                 }),
-                MethodEntry::public_async("getDeclaringClass", &[], declaring),
+                MethodEntry::public_async("getDeclaringClass", &[], declaring).with_quiet(
+                    |env, this, _, _| {
+                        crate::class::quiet_class(
+                            env,
+                            &crate::quiet_state::<Rc<MemberInfo>>(this)?.class,
+                        )
+                    },
+                ),
                 MethodEntry::public_async("getAttributes", crate::attribute::FILTER, |c, o, a| {
                     attributes(c, o, a, "ReflectionClassConstant")
                 })
@@ -195,18 +204,11 @@ pub(crate) fn data(
     inspect(this, |member: &Rc<MemberInfo>| result(member))
 }
 
-pub(crate) fn has_modifier(this: Option<&Shared<Object>>, mask: i64) -> NativeResult {
-    data(this, |member| Value::Bool(member.modifiers & mask != 0))
-}
-
-pub(crate) fn doc(this: Option<&Shared<Object>>) -> NativeResult {
-    data(this, |member| {
-        member
-            .source
-            .as_ref()
-            .and_then(|s| s.doc_comment.as_ref())
-            .map_or(Value::Bool(false), |doc| Value::from(doc.clone()))
-    })
+pub(crate) fn doc_comment(member: &MemberInfo) -> Value {
+    let source = member.source.as_ref();
+    source
+        .and_then(|source| source.doc_comment.as_ref())
+        .map_or(Value::Bool(false), |doc| Value::from(doc.clone()))
 }
 
 pub(crate) fn declaring(

@@ -51,9 +51,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     keep_closure(object, &function.target);
                     bind_value(object, Some(function.names()[0].clone()), function.clone()).ok()
                 }),
-                MethodEntry::public("isAnonymous", &[], |_, o, _| {
-                    data(o, |f| Value::Bool(f.anonymous))
-                }),
+                shared_getter!("isAnonymous", |f| Value::Bool(f.anonymous)),
                 MethodEntry::public_async_named("invoke", &[ARGS], |c, o, a, names| {
                     Box::pin(async move {
                         let function = reflected(o.as_ref())?;
@@ -90,15 +88,9 @@ pub(crate) fn register(registry: &mut Registry) {
 const ABSTRACT_METHODS: &[MethodEntry] = &[
     MethodEntry::public("getName", &[], |_, o, _| data(o, |f| f.names()[0].clone()))
         .with_direct(direct_get_name),
-    MethodEntry::public("getShortName", &[], |_, o, _| {
-        data(o, |f| Value::from(name_parts(f).1))
-    }),
-    MethodEntry::public("getNamespaceName", &[], |_, o, _| {
-        data(o, |f| Value::from(name_parts(f).0))
-    }),
-    MethodEntry::public("inNamespace", &[], |_, o, _| {
-        data(o, |f| Value::Bool(!name_parts(f).0.is_empty()))
-    }),
+    shared_getter!("getShortName", |f| Value::from(name_parts(f).1)),
+    shared_getter!("getNamespaceName", |f| Value::from(name_parts(f).0)),
+    shared_getter!("inNamespace", |f| Value::Bool(!name_parts(f).0.is_empty())),
     MethodEntry::public("isClosure", &[], |_, o, _| {
         data(o, |f| Value::Bool(f.is_closure))
     })
@@ -123,16 +115,14 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
         data(o, |f| Value::Bool(f.is_static))
     })
     .with_direct(direct_is_static),
-    MethodEntry::public("isVariadic", &[], |_, o, _| {
-        data(o, |f| Value::Bool(f.parameters.iter().any(|p| p.variadic)))
-    }),
-    MethodEntry::public("getClosureThis", &[], |_, o, _| {
-        data(o, |f| {
-            f.closure_this
-                .as_ref()
-                .and_then(WeakValue::upgrade)
-                .map_or(Value::Null, Value::Object)
-        })
+    shared_getter!("isVariadic", |f| Value::Bool(
+        f.parameters.iter().any(|p| p.variadic)
+    )),
+    shared_getter!("getClosureThis", |f| {
+        f.closure_this
+            .as_ref()
+            .and_then(WeakValue::upgrade)
+            .map_or(Value::Null, Value::Object)
     }),
     MethodEntry::public_async("getClosureScopeClass", &[], |c, o, _| {
         class(c, o, |f| f.closure_scope.as_ref().map(|class| class.name()))
@@ -154,41 +144,31 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
     .with_quiet(|env, this, _, _| {
         env.closure_uses(&crate::quiet_state::<Rc<FunctionInfo>>(this)?.target)
     }),
-    MethodEntry::public("getFileName", &[], |_, o, _| {
-        data(o, |f| {
-            f.source
-                .as_ref()
-                .map_or(Value::Bool(false), |s| Value::from(s.file.as_str()))
-        })
+    shared_getter!("getFileName", |f| {
+        f.source
+            .as_ref()
+            .map_or(Value::Bool(false), |s| Value::from(s.file.as_str()))
     }),
-    MethodEntry::public("getDocComment", &[], |_, o, _| {
-        data(o, |f| {
-            f.source
-                .as_ref()
-                .and_then(|s| s.doc_comment.as_ref())
-                .map_or(Value::Bool(false), |doc| Value::from(doc.clone()))
-        })
+    shared_getter!("getDocComment", |f| {
+        f.source
+            .as_ref()
+            .and_then(|s| s.doc_comment.as_ref())
+            .map_or(Value::Bool(false), |doc| Value::from(doc.clone()))
     }),
-    MethodEntry::public("getStartLine", &[], |_, o, _| {
-        data(o, |f| {
-            f.source
-                .as_ref()
-                .map_or(Value::Bool(false), |s| Value::Int(s.start_line.into()))
-        })
+    shared_getter!("getStartLine", |f| {
+        f.source
+            .as_ref()
+            .map_or(Value::Bool(false), |s| Value::Int(s.start_line.into()))
     }),
-    MethodEntry::public("getEndLine", &[], |_, o, _| {
-        data(o, |f| {
-            f.source
-                .as_ref()
-                .map_or(Value::Bool(false), |s| Value::Int(s.end_line.into()))
-        })
+    shared_getter!("getEndLine", |f| {
+        f.source
+            .as_ref()
+            .map_or(Value::Bool(false), |s| Value::Int(s.end_line.into()))
     }),
-    MethodEntry::public("getExtensionName", &[], |_, o, _| {
-        data(o, |f| {
-            f.extension
-                .as_ref()
-                .map_or(Value::Bool(false), |s| Value::from(s.as_str()))
-        })
+    shared_getter!("getExtensionName", |f| {
+        f.extension
+            .as_ref()
+            .map_or(Value::Bool(false), |s| Value::from(s.as_str()))
     }),
     MethodEntry::public("getExtension", &[], |c, o, _| {
         match &reflected(o)?.extension {
@@ -196,13 +176,11 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
             None => Ok(Value::Null),
         }
     }),
-    MethodEntry::public("getNumberOfParameters", &[], |_, o, _| {
-        data(o, |f| Value::Int(f.parameters.len() as i64))
-    }),
-    MethodEntry::public("getNumberOfRequiredParameters", &[], |_, o, _| {
-        data(o, |f| {
-            Value::Int(f.parameters.iter().filter(|p| !p.optional).count() as i64)
-        })
+    shared_getter!("getNumberOfParameters", |f| Value::Int(
+        f.parameters.len() as i64
+    )),
+    shared_getter!("getNumberOfRequiredParameters", |f| {
+        Value::Int(f.parameters.iter().filter(|p| !p.optional).count() as i64)
     }),
     MethodEntry::public("getParameters", &[], parameters)
         .with_quiet(|env, this, _, _| crate::parameter::quiet_all(env, &reflected(this).ok()?)),
@@ -224,9 +202,9 @@ const ABSTRACT_METHODS: &[MethodEntry] = &[
         let function = crate::quiet_state::<Rc<FunctionInfo>>(this)?;
         crate::types::quiet_make(env, function.return_type.as_ref())
     }),
-    MethodEntry::public("hasTentativeReturnType", &[], |_, o, _| {
-        data(o, |f| Value::Bool(f.tentative_return_type.is_some()))
-    }),
+    shared_getter!("hasTentativeReturnType", |f| Value::Bool(
+        f.tentative_return_type.is_some()
+    )),
     MethodEntry::public("getTentativeReturnType", &[], |c, o, _| {
         crate::types::make(c, reflected(o)?.tentative_return_type.as_ref())
     }),
@@ -268,9 +246,24 @@ pub(crate) fn quiet_method(
     name: &str,
 ) -> Option<Value> {
     let function = env.reflected_method(class, name)?;
+    quiet_known(env, &function)
+}
+
+/// [`make`] from the metadata itself. A closure's reflector also keeps the
+/// closure, which only [`make`] does.
+pub(crate) fn quiet_known(
+    env: &mut dyn phera_extension_api::MethodEnv,
+    function: &Rc<FunctionInfo>,
+) -> Option<Value> {
+    if matches!(
+        function.target,
+        FunctionTarget::Closure(_) | FunctionTarget::ClosureInvoke(_)
+    ) {
+        return None;
+    }
     crate::quiet_reflector(
         env,
-        reflector_kind(&function),
+        reflector_kind(function),
         function.names(),
         function.clone(),
     )
@@ -387,23 +380,21 @@ fn attributes(
 
 /// Calls a reflected function for the method `traced`, which a trace taken
 /// inside the function shows.
-pub(crate) fn call<'a>(
-    context: &'a mut dyn Context,
+pub(crate) async fn call(
+    context: &mut dyn Context,
     traced: (&'static str, Option<Shared<Object>>, Vec<Value>),
     target: FunctionTarget,
     receiver: Option<Shared<Object>>,
     arguments: PhpArray,
-) -> LocalFuture<'a, NativeResult> {
-    Box::pin(async move {
-        let (name, this, shown) = traced;
-        context.push_callback_frame(name, this, shown);
-        let result = match engine(context) {
-            Ok(engine) => engine.reflect_invoke(target, receiver, arguments).await,
-            Err(error) => Err(error),
-        };
-        context.pop_callback_frame();
-        result
-    })
+) -> NativeResult {
+    let (name, this, shown) = traced;
+    context.push_callback_frame(name, this, shown);
+    let result = match engine(context) {
+        Ok(engine) => engine.reflect_invoke(target, receiver, arguments).await,
+        Err(error) => Err(error),
+    };
+    context.pop_callback_frame();
+    result
 }
 
 pub(crate) fn forwarded_arguments(

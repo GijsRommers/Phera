@@ -15,6 +15,7 @@ use std::{
 
 use phera_extension_api::{LocalFuture, NativeError, Unwind};
 use phera_value::{Object, Value};
+use smallvec::SmallVec;
 
 use crate::{
     Vm, classes::Class, diagnostics::SourceLocation, error_traces::NativeCaller,
@@ -270,6 +271,14 @@ impl Vm {
                 .is_some_and(|queue| queue.pending.get())
     }
 
+    /// Whether the request has a generator now: each one refers to the queue
+    /// it is released into, and nothing else does while PHP code runs.
+    pub(crate) fn generators_alive(&self) -> bool {
+        self.generator_releases
+            .as_ref()
+            .is_some_and(|queue| Rc::weak_count(queue) > 0)
+    }
+
     /// A generator still alive in the last destructor phase of the request:
     /// PHP destroys it there, which runs its pending `finally` blocks, as a
     /// release would. Afterwards it counts as finished.
@@ -448,63 +457,189 @@ impl Vm {
             return Ok(());
         }
         let position = activation.frame.ip().saturating_sub(1);
-        let handlers: Vec<_> = self
-            .code
-            .function(activation.frame.function)
-            .handlers
-            .iter()
-            .filter(|handler| handler.start.index() <= position && position < handler.end.index())
-            .filter_map(|handler| handler.finally.map(|target| (handler.exception, target)))
-            .collect();
-        if handlers.is_empty() {
-            let window = Window::of(self.code.function(activation.frame.function));
-            self.object_ids.release_later(State::Ready.into_values(
-                (activation, window),
-                item.take(),
-                closure.take(),
-            ));
-            return Ok(());
-        }
-        let stop = self.call_stack.depth();
-        let caller_silence = self.diagnostic_reporter.silence();
-        let previous = self.closing_generator.replace(stop + 1);
-        if let Some(caller) = caller {
-            self.push_native_callback(NativeCaller::Internal(Some(caller.clone())));
-        }
-        self.restore_generator_frame(&mut activation);
-        // The suspended expression's unfinished arguments cannot enter the cleanup.
-        if let Some(frame) = self.current() {
-            let end = frame.end();
-            self.call_stack.abandon_calls_from(end);
-            self.registers.truncate(end);
-        }
-        let result = self.run_closing_finally(handlers, stop).await;
-        if caller.is_some() {
-            self.native_callback_sites.pop();
-        }
-        self.closing_generator = previous;
-        self.restore_silence(caller_silence);
-        if self.call_stack.depth() > stop {
-            self.finish_return_value(Value::Null, stop)?;
-        }
-        result
-    }
-
-    async fn run_closing_finally(
-        &mut self,
-        handlers: Vec<(phera_bytecode::Reg, phera_bytecode::Target)>,
-        stop: usize,
-    ) -> Result<(), NativeError> {
-        for (state, target) in handlers {
-            self.enter_finally(state, target, Continuation::GeneratorClose)?;
-            match self.interpret(stop).await {
-                Err(NativeError::Unwind(ref payload)) if payload.0.is::<ClosingComplete>() => {}
-                Err(error) => return Err(error),
-                Ok(_) => return Ok(()),
+        let function = activation.frame.function;
+        let body = self.code.function(function);
+        let window = Window::of(body);
+        // By number, and one at a time: the blocks that run are PHP code.
+        let mut handler = next_finally(body, position, 0);
+        if handler.is_some() {
+            let stop = self.call_stack.depth();
+            let caller_silence = self.diagnostic_reporter.silence();
+            if let Some(caller) = caller {
+                self.push_native_callback(NativeCaller::Internal(Some(caller.clone())));
             }
+            let mut result = Ok(true);
+            let mut parked = false;
+            // What a destructor threw. The blocks run first, and no `catch` of
+            // the generator gets it.
+            let mut failure: Option<Shared<Object>> = None;
+            while let Some((index, state, target)) = handler {
+                let body = self.code.function(function);
+                handler = next_finally(body, position, index + 1);
+                let mut left = activation.leave_try(window, body, index, target);
+                // Together: a loop and its temporary can own the same iterator.
+                if together_run_code(left.iter()) {
+                    self.object_ids.release_later(left);
+                    if let Err(error) = self.run_destructors().await {
+                        match self.thrown_object(error) {
+                            Ok(object) => fail_with(&mut failure, object),
+                            Err(error) => {
+                                result = Err(error);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    // Nothing that the interpreter would have to wait for.
+                    while left.pop().is_some() {}
+                }
+                result = self
+                    .run_closing_finally(&mut activation, (state, target), stop)
+                    .await;
+                if !matches!(result, Ok(true)) {
+                    break;
+                }
+                // The order of what is left matters only to PHP code.
+                parked = handler.is_some() || self.frame_release_runs_code();
+                if parked {
+                    self.stacks().suspend(&mut activation)?;
+                }
+            }
+            if caller.is_some() {
+                self.native_callback_sites.pop();
+            }
+            self.restore_silence(caller_silence);
+            if self.call_stack.depth() > stop {
+                self.finish_return_value(Value::Null, stop)?;
+            }
+            match result {
+                Ok(true) => {}
+                Ok(false) => {
+                    return failure.map_or(Ok(()), |object| Err(rethrow(object)));
+                }
+                Err(error) => match (failure, self.thrown_object(error)) {
+                    (failure, Ok(object)) => {
+                        let mut failure = failure;
+                        fail_with(&mut failure, object);
+                        return failure.map_or(Ok(()), |object| Err(rethrow(object)));
+                    }
+                    (_, Err(error)) => return Err(error),
+                },
+            }
+            if parked {
+                // PHP ends the loops around the blocks before the variables go.
+                let first = activation.leave_loops(window);
+                let mut values =
+                    State::Ready.into_values((activation, window), item.take(), closure.take());
+                values.extend(first.into_iter().rev());
+                self.object_ids.release_later(values);
+            }
+            let Some(object) = failure else {
+                return Ok(());
+            };
+            let mut failure = Some(object);
+            if self.destructors_due()
+                && let Err(error) = self.run_destructors().await
+            {
+                fail_with(&mut failure, self.thrown_object(error)?);
+            }
+            return failure.map_or(Ok(()), |object| Err(rethrow(object)));
         }
+        self.object_ids.release_later(State::Ready.into_values(
+            (activation, window),
+            item.take(),
+            closure.take(),
+        ));
         Ok(())
     }
+
+    /// The exception object in `error`, or `error` when it is no exception.
+    fn thrown_object(&mut self, error: NativeError) -> Result<Shared<Object>, NativeError> {
+        let error = self.materialize_error(error);
+        let NativeError::Unwind(payload) = error else {
+            return Err(error);
+        };
+        match payload.0.downcast::<Thrown>() {
+            Ok(thrown) => Ok(thrown.object),
+            Err(payload) => Err(NativeError::Unwind(phera_extension_api::Unwind(payload))),
+        }
+    }
+
+    /// Whether the end of the current frame can run a destructor or the like.
+    fn frame_release_runs_code(&self) -> bool {
+        let Some(frame) = self.call_stack.current() else {
+            return false;
+        };
+        if self.call_stack.current_iterates() || frame.has_extras() {
+            return true;
+        }
+        let held = (frame.start()..self.registers.len())
+            .filter_map(|index| self.registers.stored_at(index)?.as_ref());
+        together_run_code(held)
+    }
+
+    /// Runs one `finally` block of an abandoned generator. `true` when it came
+    /// to its end, with the frame still on the stack; `false` when it left
+    /// the function by a `return`.
+    async fn run_closing_finally(
+        &mut self,
+        activation: &mut Activation,
+        (state, target): (phera_bytecode::Reg, phera_bytecode::Target),
+        stop: usize,
+    ) -> Result<bool, NativeError> {
+        self.restore_generator_frame(activation);
+        if let Some(frame) = self.current() {
+            let end = frame.end();
+            self.registers.truncate(end);
+        }
+        let previous = self.closing_generator.replace(stop + 1);
+        let result = match self.enter_finally(state, target, Continuation::GeneratorClose) {
+            Ok(()) => self.interpret(stop).await,
+            Err(error) => Err(error),
+        };
+        self.closing_generator = previous;
+        match result {
+            Err(NativeError::Unwind(ref payload)) if payload.0.is::<ClosingComplete>() => Ok(true),
+            Err(error) => Err(error),
+            Ok(_) => Ok(false),
+        }
+    }
+}
+
+/// Whether PHP code runs when all of `values` go at once. Two of them can be the
+/// only owners of one object.
+fn together_run_code<'a>(values: impl Iterator<Item = &'a Value>) -> bool {
+    let held: SmallVec<[&Value; 8]> = values.filter(|value| value.is_owned()).collect();
+    !held.is_empty() && phera_value::releases_run_code(&held)
+}
+
+/// The first handler from number `from` on that has a `finally` block and
+/// covers `position`: its number, its state register and its block.
+fn next_finally(
+    function: &phera_bytecode::Function,
+    position: usize,
+    from: usize,
+) -> Option<(usize, phera_bytecode::Reg, phera_bytecode::Target)> {
+    let handlers = function.handlers.iter().enumerate().skip(from);
+    handlers
+        .filter(|(_, handler)| handler.start.index() <= position && position < handler.end.index())
+        .find_map(|(index, handler)| Some((index, handler.exception, handler.finally?)))
+}
+
+/// Makes `object` the exception that goes on, with the one before it as its
+/// previous one.
+fn fail_with(failure: &mut Option<Shared<Object>>, object: Shared<Object>) {
+    if let Some(previous) = failure.replace(object.clone()) {
+        append_previous(&object, 2, previous);
+    }
+}
+
+fn rethrow(object: Shared<Object>) -> NativeError {
+    Thrown {
+        object,
+        skip_handlers: None,
+    }
+    .into_error()
 }
 
 /// Whether the generator, or the generator its `yield from` chain ends in,

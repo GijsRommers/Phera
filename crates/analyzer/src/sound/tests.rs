@@ -13,6 +13,8 @@
 //! broken                    a syntax error
 //! ```
 
+mod guarded;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -633,6 +635,17 @@ fn guarded_methods_slots_and_leaf_facts_follow_the_seal() {
     assert!(open.unit_facts[0].functions[2].props.is_empty());
     assert!(open.unit_facts[0].functions[3].calls.is_empty());
     assert!(open.unit_facts[0].functions[6].returns.is_unknown());
+    assert!(open.guarded_method(ClassRef(0), "get").is_none());
+    let derived = open.guarded_layout(ClassRef(1)).unwrap();
+    assert_eq!(derived.exact_class, ClassRef(1));
+    assert_eq!(derived.slots, world.program_facts.classes[1].slots.as_ref());
+    assert_eq!(open.slot_type(ClassRef(1), 0).unwrap().mask, SoundMask::INT);
+    assert!(open.class_candidates(ClassRef(1)).unwrap().declared_final);
+    assert_eq!(
+        open.guarded_method(ClassRef(1), "GET").unwrap().guard,
+        super::MethodGuard::Exact(ClassRef(1))
+    );
+    assert!(open.sealed_method(ClassRef(1), "get").is_none());
 }
 
 #[test]

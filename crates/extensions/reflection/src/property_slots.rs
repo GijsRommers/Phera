@@ -10,7 +10,8 @@
 //! The reflected member carries where an object keeps the property
 //! ([`SlotAccess`]: its slot in the class's layout). A handler here
 //! reads or writes that slot when the call is the plain case:
-//! - the object has the layout of the class the reflector was made for;
+//! - the object has the layout of the class the reflector was made for, or
+//!   is of a class below it that keeps the same property in the same slot;
 //! - the object is not lazy;
 //! - a write stores a value of a type the declaration accepts as it is,
 //!   into a slot that holds no PHP reference, and a property that is unset
@@ -21,7 +22,7 @@
 //! Every other case answers `None`, and the method runs as before, with
 //! PHP's errors, conversions, hooks and lazy initialization.
 
-use phera_extension_api::value::Shared;
+use phera_extension_api::value::{Properties, Shared};
 use std::rc::Rc;
 
 use phera_extension_api::reflection::{MemberInfo, SlotAccess};
@@ -30,10 +31,47 @@ use phera_extension_api::{Object, Value};
 /// Runs `run` with the property a `ReflectionProperty` object reflects, if
 /// it is one an object keeps in a slot. The member stays borrowed from the
 /// reflector, not copied out of it: a call spends a few instructions here.
-fn with_slot<R>(reflection: &Object, run: impl FnOnce(&SlotAccess) -> Option<R>) -> Option<R> {
+fn with_slot<R>(reflection: &Object, run: impl FnOnce(Slot<'_>) -> Option<R>) -> Option<R> {
     let native = reflection.native.try_borrow().ok()?;
     let member = &**native.as_ref()?.downcast_ref::<Rc<MemberInfo>>()?;
-    run(member.slot_access.as_ref()?)
+    run(Slot {
+        access: member.slot_access.as_ref()?,
+        class: &member.class,
+    })
+}
+
+/// A reflected property's slot and the class that declares the property.
+#[derive(Clone, Copy)]
+struct Slot<'a> {
+    access: &'a SlotAccess,
+    class: &'a str,
+}
+
+impl Slot<'_> {
+    /// Whether `object` keeps the reflected property itself in the slot.
+    #[inline]
+    fn is_in(self, object: &Object, properties: &Properties) -> bool {
+        self.access.is_own_layout(properties) || self.is_inherited(object, properties)
+    }
+
+    /// An object of another class of the family, as an ORM hydrates a base
+    /// class's `private $id` on an entity. The key of a private property
+    /// names its class, so no other declaration has it. Any other property
+    /// could be declared again with hooks, which a plain class has none of.
+    #[inline(never)]
+    fn is_inherited(self, object: &Object, properties: &Properties) -> bool {
+        let slot = self.access.slot;
+        let key = &self.access.layout.keys()[slot];
+        let same_key = properties
+            .layout()
+            .is_some_and(|layout| layout.keys().get(slot) == Some(key));
+        let is_private = key
+            .as_str_bytes()
+            .is_some_and(|key| key.starts_with(b"\0") && !key.starts_with(b"\0*"));
+        same_key
+            && (is_private || object.class.inherits_plain_properties())
+            && object.class.is_instance_of(self.class)
+    }
 }
 
 /// The object a call is about: its first argument, when it is one that is
@@ -46,26 +84,30 @@ fn target(arguments: &[Option<Value>]) -> Option<&Shared<Object>> {
 }
 
 fn read<R>(
-    slot: &SlotAccess,
+    slot: Slot<'_>,
     object: &Object,
     answer: impl FnOnce(Option<&Value>) -> Option<R>,
 ) -> Option<R> {
     object
-        .with_properties(|properties| answer(slot.read(properties)?))
+        .with_properties(|properties| {
+            slot.is_in(object, properties)
+                .then(|| answer(properties.slot(slot.access.slot)))
+                .flatten()
+        })
         .flatten()
 }
 
-fn write(slot: &SlotAccess, object: &Object, value: &Value) -> Option<Value> {
-    if !slot.accepts(value) {
+fn write(slot: Slot<'_>, object: &Object, value: &Value) -> Option<Value> {
+    if !slot.access.accepts(value) {
         return None;
     }
-    let is_readonly = slot.writes.as_ref()?.is_readonly;
+    let is_readonly = slot.access.writes.as_ref()?.is_readonly;
     object
         .update(|properties| {
-            if !slot.is_own_layout(properties) {
+            if !slot.is_in(object, properties) {
                 return None;
             }
-            let entry = properties.slot_entry_mut_fast(slot.slot)?;
+            let entry = properties.slot_entry_mut_fast(slot.access.slot)?;
             match entry {
                 Some(Value::Reference(_)) => return None,
                 Some(_) if is_readonly => return None,
@@ -114,7 +156,7 @@ fn get(
     };
     let object = target(arguments)?;
     with_slot(reflection, |slot| {
-        if !allowed(slot) {
+        if !allowed(slot.access) {
             return None;
         }
         read(slot, object, |value| {
@@ -160,7 +202,7 @@ fn set(
     };
     let object = target(arguments)?;
     with_slot(reflection, |slot| {
-        if !allowed(slot) {
+        if !allowed(slot.access) {
             return None;
         }
         write(slot, object, value)

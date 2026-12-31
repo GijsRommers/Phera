@@ -16,22 +16,9 @@ use phera_value::Value;
 
 use crate::Vm;
 use crate::calls::frame::Frame;
-use crate::calls::prepared_call::{CallKind, PreparedCallee};
+use crate::calls::prepared_call::CallKind;
 
 impl Vm {
-    /// Drops the calls being prepared from register `base` up, as unwinding
-    /// does; an object waiting for its constructor is marked destructed.
-    pub(crate) fn abandon_calls_unconstructed(&mut self, base: usize) {
-        while self.call_stack.has_calls_from(base) {
-            let Ok((call, _)) = self.call_stack.pop_call() else {
-                return;
-            };
-            if call.callee == PreparedCallee::Constructed || call.kind == CallKind::Constructor {
-                self.mark_unconstructed(call.base().wrapping_sub(1));
-            }
-        }
-    }
-
     /// A constructor frame that an exception leaves: its object was not
     /// constructed.
     pub(crate) fn mark_failed_constructor(&mut self, frame: &Frame) {

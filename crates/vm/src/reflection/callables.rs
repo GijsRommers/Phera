@@ -3,6 +3,7 @@
 use phera_value::Shared;
 use std::rc::Rc;
 
+use phera_bytecode::{Instruction as I, TypeMask};
 use phera_extension_api::reflection::{FunctionTarget, MemberInfo};
 use phera_extension_api::{NativeError, NativeResult};
 use phera_value::{ArrayKey, Object, PhpArray, Value};
@@ -13,6 +14,7 @@ use crate::classes::{Class, Method, MethodBody};
 use crate::closures::{ClosureOrigin, ClosureState};
 use crate::code_table::FunctionIndex;
 
+use super::construction::{INLINE, Inputs, literal, literal_arguments};
 use super::exception;
 
 pub(super) fn closure_invoke_receiver(
@@ -30,23 +32,76 @@ pub(super) fn closure_invoke_receiver(
 }
 
 impl Vm {
+    /// Only a side-effect-free return can skip callback entry. Resolution
+    /// has already checked the reflected declaration and receiver. Keep
+    /// every call requiring a conversion, reference or diagnostic intact.
+    pub(super) fn reflected_return(&mut self, callee: &Callee, args: &PhpArray) -> Option<Value> {
+        let CallTarget::Method { method, context } = &callee.target else {
+            return None;
+        };
+        let MethodBody::User(function) = method.body else {
+            return None;
+        };
+        let code = self.code.instructions(function);
+        if (code.len() > 3 && !matches!(code.first(), Some(I::ReceiveDefault { .. })))
+            || !matches!(
+                code,
+                [I::ReturnNull] | [.., I::Return { .. }, I::ReturnNull]
+            )
+            || self.debugger.is_some()
+            || self.refuse_next_call
+            || self.tracking_prefix()
+            || self.destructors_due()
+            || !self.error_handlers.pending.is_empty()
+            || self.check_frame_limit().is_err()
+            || self.has_no_room()
+            || context
+                .receiver
+                .as_ref()
+                .is_some_and(|object| object.lazy().is_some())
+        {
+            return None;
+        }
+        let mut defaults = [const { Value::Null }; INLINE];
+        let (values, instructions) = literal_arguments(
+            &self.code,
+            &self.classes,
+            function,
+            Inputs::Bound(phera_extension_api::reflection::ConstructionArguments::Array(args)),
+            &mut defaults,
+        )?;
+        let returns = self.code.facts(function).return_mask;
+        let argument = |reg: phera_bytecode::Reg| values.get(reg.index()).copied().flatten();
+        let result = match instructions {
+            [I::ReturnNull] => {
+                return returns
+                    .is_none_or(|mask| mask.intersects(TypeMask::VOID))
+                    .then_some(Value::Null);
+            }
+            [I::Return { src }, I::ReturnNull] => argument(*src)?.duplicate(),
+            [load, I::Return { src }, I::ReturnNull] => match *load {
+                I::BinaryInt { op, lhs, rhs, dst } if dst == *src => {
+                    crate::operators::fast_binary(op, argument(lhs)?, &Value::Int(rhs.into()))?
+                }
+                I::Binary { op, lhs, rhs, dst } if dst == *src => {
+                    crate::operators::fast_binary(op, argument(lhs)?, argument(rhs)?)?
+                }
+                _ => literal(&self.code, function, load, *src)?,
+            },
+            _ => return None,
+        };
+        returns
+            .is_none_or(|mask| crate::calls::fast_calls::return_fits(mask, &result))
+            .then_some(result)
+    }
+
     pub(super) fn reflection_function_callee(
         &mut self,
         target: &FunctionTarget,
         receiver: Option<Shared<Object>>,
         for_closure: bool,
     ) -> Result<Callee, NativeError> {
-        let named;
-        let target = match target {
-            FunctionTarget::Member(handle) => {
-                named = self.member_target(*handle)?;
-                &named
-            }
-            target => target,
-        };
         let callee = match target {
-            // Turned into a method by name above.
-            FunctionTarget::Member(_) => return Err(internal_error!("reflected member target")),
             FunctionTarget::Named(name) => self.resolve_callee(name)?,
             FunctionTarget::Closure(object) => {
                 let object = object
@@ -58,14 +113,18 @@ impl Vm {
                 let object = closure_invoke_receiver(receiver)?;
                 self.resolve_callable(&Value::Object(object))?
             }
-            FunctionTarget::Method { .. }
+            FunctionTarget::Member(_)
+            | FunctionTarget::Method { .. }
             | FunctionTarget::LinkedMethod { .. }
             | FunctionTarget::PropertyHook { .. } => {
                 let (class, method) = self.reflection_target_method(target)?;
-                let scope = self
-                    .classes
-                    .get(&method.declaring)
-                    .ok_or_else(|| exception("Method scope does not exist"))?;
+                let scope = if method.declaring == class.name {
+                    class.clone()
+                } else {
+                    self.classes
+                        .get(&method.declaring)
+                        .ok_or_else(|| exception("Method scope does not exist"))?
+                };
                 if method.is_abstract && !for_closure {
                     return Err(exception(format!(
                         "Trying to invoke abstract method {}::{}()",
@@ -96,6 +155,18 @@ impl Vm {
         target: &FunctionTarget,
     ) -> Result<(Rc<Class>, Rc<Method>), NativeError> {
         match target {
+            FunctionTarget::Member(handle) => {
+                let class = self
+                    .classes
+                    .by_number(handle.class)
+                    .ok_or_else(|| internal_error!("reflected method class"))?;
+                let method = class
+                    .methods
+                    .values()
+                    .nth(handle.index as usize)
+                    .ok_or_else(|| internal_error!("reflected method"))?;
+                Ok((class.clone(), method.clone()))
+            }
             FunctionTarget::Method { class, name } => self.reflection_method(class, name),
             FunctionTarget::LinkedMethod { class, name } => {
                 let class = self
@@ -130,7 +201,7 @@ impl Vm {
     ) -> Result<(Rc<Class>, Rc<Method>), NativeError> {
         let method = class
             .methods
-            .get(&name.to_ascii_lowercase())
+            .get(&phera_extension_api::folded_name(name))
             .cloned()
             .ok_or_else(|| exception(format!("Method {}::{name}() does not exist", class.name)))?;
         Ok((class, method))
@@ -164,19 +235,10 @@ impl Vm {
 
     pub(super) fn reflection_statics(&mut self, target: &FunctionTarget) -> NativeResult {
         let mut values = PhpArray::new();
-        let named;
-        let target = match target {
-            FunctionTarget::Member(handle) => {
-                named = self.member_target(*handle)?;
-                &named
-            }
-            target => target,
-        };
         let function = match target {
-            // Turned into a method by name above.
-            FunctionTarget::Member(_) => return Err(internal_error!("reflected member target")),
             FunctionTarget::Named(name) => function_of(&self.resolve_callee(name)?.target),
-            FunctionTarget::Method { .. }
+            FunctionTarget::Member(_)
+            | FunctionTarget::Method { .. }
             | FunctionTarget::LinkedMethod { .. }
             | FunctionTarget::PropertyHook { .. } => {
                 method_function(&self.reflection_target_method(target)?.1)

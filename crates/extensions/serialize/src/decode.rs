@@ -201,7 +201,9 @@ impl Decoder<'_> {
             };
             let key = array_key(token?, &frame.kind)?;
             let key = match &frame.kind {
-                Container::Properties(object) => {
+                // Exact stdClass has only dynamic properties. Its wire keys
+                // already have the storage spelling, including numeric names.
+                Container::Properties(object) if object.class.name() != "stdClass" => {
                     let key = context
                         .unserialized_property_key(object, key)?
                         .ok_or(Failure::Parse)?;

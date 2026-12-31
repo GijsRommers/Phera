@@ -16,14 +16,18 @@ for mode in hybrid strict; do
     PHERA_JIT=0 PHERA_AOT_TRACE=1 ./app >"$mode" 2>"$mode.trace" || { tail -20 "$mode.trace"; exit 1; }
 done
 PHERA_JIT=1 PHERA_JIT_TRACE=1 PHERA_AOT_TRACE=1 ./app >both 2>both.trace || { tail -20 both.trace; exit 1; }
-for mode in off jit hybrid strict both; do diff -au oracle "$mode"; done
+PHERA_JIT=0 PHERA_AOT_TRACE=1 PHERA_AOT_DECLARATIONS=1 ./app >control 2>control.trace
+for mode in off jit hybrid strict both control; do diff -au oracle "$mode"; done
 for mode in hybrid strict; do
     grep -Fq 'Cranelift post-declaration literal returns=2' "$mode.log"
-    grep -Fq 'aot exit {main} @1 -> 2 work=0' "$mode.trace"
-    grep -Fq 'aot exit {main} @2 -> 3 work=0' "$mode.trace"
     grep -Fq 'aot exit writePeer @0' "$mode.trace"
     grep -Fq 'aot exit replaceKey @0' "$mode.trace"
 done
+for mode in hybrid control; do
+    grep -Fq 'aot exit {main} @1 -> 2 work=0' "$mode.trace"
+    grep -Fq 'aot exit {main} @2 -> 3 work=0' "$mode.trace"
+done
+if grep -Eq 'aot exit \{main\} @(1 -> 2|2 -> 3) work=0' strict.trace both.trace; then exit 1; fi
 for mode in jit both; do
     for name in collectTicks countDown; do
         grep -Eq "^native counter $name .*work=[1-9]" "$mode.trace" || { tail -30 "$mode.trace"; exit 1; }

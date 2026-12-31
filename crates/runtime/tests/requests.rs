@@ -85,6 +85,47 @@ async fn a_worker_keeps_inherited_environment_separate_from_request_writes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn idle_server_layouts_do_not_change_string_refcounts() {
+    let site = Site::new("server-layout-refcounts");
+    let script = site.file(
+        "index.php",
+        r#"<?php
+debug_zval_dump($_SERVER['SCRIPT_FILENAME'], $_SERVER['DOCUMENT_ROOT'],
+    $_SERVER['SCRIPT_NAME'], $_SERVER['PHP_SELF'], $_SERVER['APP_ENV'],
+    $_ENV['APP_ENV'], array_key_first($_ENV), array_key_first($_SERVER),
+    array_key_last($_SERVER));
+"#,
+    );
+    let mut environment = phera_dotenv::Environment::default();
+    environment.insert(b"APP_ENV".to_vec(), b"inherited".to_vec());
+    let worker = Runtime::with_environment(environment).web_worker(0);
+    let mut first = None;
+    for layout in [0, 0, 1, 0, 1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 0] {
+        let mut req = request("GET", "/index.php");
+        req.headers.push(("Accept".into(), b"*/*".to_vec()));
+        if layout == 1 {
+            req.headers.reverse();
+        } else if layout > 1 {
+            req.headers
+                .push((format!("X-Layout-{layout}"), b"x".to_vec()));
+        }
+        // The layout must own its keys during execution even when the
+        // request is too large to retain after shutdown.
+        let size = if layout == 9 { 9000 } else { 1 };
+        req.headers.push(("X-End".into(), vec![b'x'; size]));
+        let response = worker.handle_request(&script, &site.root, req).await;
+        assert_eq!(response.status, 200);
+        let dump = body(&response);
+        assert_eq!(dump.matches("refcount(").count(), 9, "{dump}");
+        assert_eq!(
+            &dump,
+            first.get_or_insert_with(|| dump.clone()),
+            "layout {layout}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_script_sees_the_query_and_server_variables() {
     let site = Site::new("query");
     let script = site.file(
