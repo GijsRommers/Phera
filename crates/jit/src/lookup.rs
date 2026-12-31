@@ -120,6 +120,7 @@ pub(super) fn plan(code: &[I]) -> Option<Plan<'_>> {
         ops: &code[..end],
         skipped: (1 << end) - 2,
         input_mask: 1,
+        loops: false,
         layout: Layout {
             lookup: Some(lookup),
             writes,

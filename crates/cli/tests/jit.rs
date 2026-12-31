@@ -45,7 +45,7 @@ fn jit_on_off_and_php_agree_at_side_exits() {
 }
 
 #[test]
-fn explicit_returns_allow_straight_line_regions_and_direct_leaves() {
+fn only_loops_run_native_and_they_call_direct_leaves() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("returns.php");
     std::fs::write(
@@ -53,13 +53,18 @@ fn explicit_returns_allow_straight_line_regions_and_direct_leaves() {
         r#"<?php
 function leaf(int $x): int { return $x * 2; }
 function relay(int $x): int { return leaf($x); }
-function arithmetic(int $x) {
+function straight(int $x) {
     return (((((($x + 1) * 2 + 3) * 4 + 5) * 6 + 7) * 8 + 9) * 10);
 }
-function caller(int $x) {
-    return ((((((relay($x) + 1) * 2 + 3) * 4 + 5) * 6 + 7) * 8 + 9) * 10);
+function arithmetic(int $x) {
+    for ($i = 0; $i < 30; ++$i) $x = (($x + 1) * 2 + 3) % 1009;
+    return $x;
 }
-for ($i = 1; $i <= 64; ++$i) echo arithmetic($i), " ", caller($i), "\n";
+function caller(int $x) {
+    for ($i = 0; $i < 30; ++$i) $x = ((relay($x) + 1) * 2 + 3) % 1009;
+    return $x;
+}
+for ($i = 1; $i <= 64; ++$i) echo straight($i), " ", arithmetic($i), " ", caller($i), "\n";
 try { caller(PHP_INT_MAX); }
 catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 "#,
@@ -78,15 +83,16 @@ catch (TypeError $e) { echo $e->getMessage(), "\n"; }
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{log}");
         assert_eq!(out.stdout, oracle.stdout, "{log}");
-        for (name, work) in [("arithmetic", 0), ("caller", 2)] {
+        for name in ["arithmetic", "caller"] {
             assert_eq!(
                 log.lines()
-                    .any(|line| line.starts_with(&format!("jit exit {name} @0 -> "))
-                        && line.ends_with(&format!("work={work}"))
-                        && !line.contains("-> 0 ")),
+                    .any(|line| line.starts_with(&format!("jit exit {name} @"))
+                        && !line.ends_with("work=0")),
                 enabled == "1",
-                "{log}"
+                "{name}: {log}"
             );
         }
+        // The way into native code and out again costs more than this saves.
+        assert!(!log.contains(" straight @"), "{log}");
     }
 }
