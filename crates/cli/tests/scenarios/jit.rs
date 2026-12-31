@@ -57,7 +57,11 @@ unset($guard);
     ))]
     {
         let log = std::fs::read_to_string(trace.path()).unwrap();
-        assert_eq!(log.matches("jit compile score ").count(), 1, "{log}");
+        // Once from inside the running loop, and once from the start, which
+        // needs more calls. No request compiles again.
+        assert_eq!(log.matches("jit compile score @2 ").count(), 1, "{log}");
+        assert_eq!(log.matches("jit compile score @0 ").count(), 1, "{log}");
+        assert_eq!(log.matches("jit compile ").count(), 2, "{log}");
         assert!(log.matches("jit exit score ").count() >= 100, "{log}");
     }
 }

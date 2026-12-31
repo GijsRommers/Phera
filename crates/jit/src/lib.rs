@@ -234,6 +234,12 @@ struct Plan<'a> {
     ops: &'a [I],
     skipped: u64,
     input_mask: u64,
+    /// The region goes round a loop by itself, or leads straight into a
+    /// `foreach` that does. Going into native code and out
+    /// again costs as much as 40 to 65 instructions in the interpreter, and a
+    /// region has at most [`MAX_OPS`] of them: without a loop it cannot
+    /// earn that back.
+    loops: bool,
     layout: Layout,
 }
 
@@ -993,8 +999,15 @@ impl<'a> Plan<'a> {
                 break;
             }
         }
+        let mut loops = backedge;
         if iteration {
-            layout.iteration = Some(snapshot::Iteration::new(code, start, end));
+            let round = snapshot::Iteration::new(code, start, end);
+            loops = round.backedge.is_some();
+            layout.iteration = Some(round);
+        } else if end > start && matches!(code[end - 1], I::IterStart { .. }) {
+            // The VM goes straight on into the loop over the array.
+            loops = Self::inspect_region(code, end, resolve, method, package)
+                .is_ok_and(|walk| walk.loops);
         }
         // An update can be delayed only through scalar work. Nothing may
         // read or change an object, call PHP, release a value or enter the
@@ -1115,6 +1128,7 @@ impl<'a> Plan<'a> {
             ops: &code[start..end],
             skipped,
             input_mask,
+            loops,
             layout,
         })
     }
@@ -1403,13 +1417,6 @@ impl Cache {
         if budget == 0 || code.len() > MAX_FUNCTION || ip >= code.len() {
             return None;
         }
-        // A one-instruction foreach would cross the Rust/native boundary
-        // for every element. Tier 2 keeps the cursor and body together.
-        if snapshot.is_some_and(|s| s.tier_two && s.array.len() >= WORTH_ENTERING)
-            && matches!(code.get(ip + 2), Some(I::Jump { target }) if target.index() == ip)
-        {
-            return None;
-        }
         let index = self.index(dispatch, code, ip)?;
         let trace = self.trace;
         let cached = self.resident(index);
@@ -1441,7 +1448,7 @@ impl Cache {
             let Some(plan) =
                 Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
                     .ok()
-                    .filter(|p| p.worth_compiling(false))
+                    .filter(|p| p.loops && p.worth_compiling(false))
             else {
                 if trace {
                     eprintln!("jit miss {name} @{ip} {:?}", code[ip]);
@@ -1504,12 +1511,9 @@ impl Cache {
         let counter = body.layout.method.and_then(|(_, method)| {
             matches!(method.kind, MethodKind::Counter { .. }).then_some(window.bits[REGS] as i64)
         });
-        // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
-        // after short slices. Only defer future attempts. This exit still
-        // owns all writes up to the exact resume IP, even on a guard miss.
-        if ip != 0 && body.layout.iteration.is_none() && work < WORTH_ENTERING && work < budget {
-            self.defer(index, false);
-        } else if next == ip && work == 0 && !effect {
+        // The VM leaves out a function whose loops are short. This exit owns
+        // all writes up to the exact resume IP, even on a guard miss.
+        if next == ip && work == 0 && !effect {
             self.miss(index);
         } else if cached {
             self.hit(index);
@@ -1550,12 +1554,15 @@ pub fn disable_by_default() {
     ON_BY_DEFAULT.store(false, Ordering::Relaxed);
 }
 
+/// What `PHERA_JIT` says, if it is set: `0` turns off all native code, also
+/// that of a package.
+fn asked_for() -> Option<bool> {
+    std::env::var_os("PHERA_JIT").map(|value| value != "0")
+}
+
 thread_local! {
     // Candidate scans must not allocate the code cache on a cold worker.
-    static ENABLED: bool = match std::env::var_os("PHERA_JIT") {
-        Some(value) => value != "0",
-        None => ON_BY_DEFAULT.load(Ordering::Relaxed),
-    };
+    static ENABLED: bool = asked_for().unwrap_or_else(|| ON_BY_DEFAULT.load(Ordering::Relaxed));
     static CACHE: RefCell<Option<Cache>> = RefCell::new(Cache::for_worker());
 }
 
@@ -1571,6 +1578,26 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
         |_, _| None,
     )?;
     result.filter(|exit| exit.append.is_none())
+}
+
+/// Native code crosses into Rust for each element of a `foreach`, and Tier 2
+/// keeps the cursor and the body together. For a long array Tier 2 is faster,
+/// unless the body has enough instructions: measured, 4, and 6 with a key.
+fn tier_two_walks(request: &Request<'_>) -> bool {
+    let Some(snapshot) = request.snapshot.as_ref().filter(|s| s.tier_two) else {
+        return false;
+    };
+    let body = &request.code[request.ip + 1..];
+    let length = body
+        .iter()
+        .take(6)
+        .position(|op| matches!(op, I::Jump { target } if target.index() == request.ip));
+    let keyed = matches!(request.code[request.ip], I::IterNextKeyed { .. });
+    match length {
+        Some(1) => snapshot.array.len() >= WORTH_ENTERING,
+        Some(length) => (keyed || length < 4) && snapshot.array.len() >= 4 * WORTH_ENTERING,
+        None => false,
+    }
 }
 
 /// The extra guards belong to the VM that owns class and scope information.
@@ -1589,7 +1616,7 @@ pub fn run_guarded<'a>(
 ) -> Option<&'a mut Exit> {
     #[cfg(not(target_os = "linux"))]
     let _ = forward;
-    if request.budget > u32::MAX as usize {
+    if request.budget > u32::MAX as usize || tier_two_walks(&request) {
         return None;
     }
     let exit = result.insert(Exit::default());
@@ -1623,8 +1650,9 @@ pub fn run_guarded<'a>(
     Some(exit)
 }
 
+/// Whether this worker compiles while it runs.
 #[inline]
-fn runtime_enabled() -> bool {
+pub fn runtime_enabled() -> bool {
     ENABLED.try_with(|enabled| *enabled).unwrap_or(false)
 }
 
@@ -1665,8 +1693,9 @@ fn complex_dimension(f: &Function, op: I) -> bool {
     })
 }
 
-/// A packaged entry has already been compiled. Runtime-only candidates
-/// must justify entering the cold chain on every call, even before tier-up.
+/// Whether native code can start with the function: with a loop, and what
+/// comes before it. Looked up once, when the function is loaded, so that
+/// the others pay nothing for it when they are called.
 pub fn entry_candidate(f: &Function) -> bool {
     #[cfg(target_os = "linux")]
     if aot::has_entry(&f.instructions) {
@@ -1675,9 +1704,51 @@ pub fn entry_candidate(f: &Function) -> bool {
     runtime_enabled() && runtime_candidate(f)
 }
 
+/// Whether native code can take over a loop somewhere in the function, once
+/// that has run for a while.
+pub fn loop_candidate(f: &Function) -> bool {
+    let code = &f.instructions;
+    #[cfg(target_os = "linux")]
+    if aot::has_loop(code) {
+        return true;
+    }
+    runtime_enabled() && code.len() <= MAX_FUNCTION && loop_starts(code).next().is_some()
+}
+
+/// Whether a loop starts at `ip`, where a region can go round it.
+pub fn starts_loop(code: &Code, ip: usize) -> bool {
+    loop_starts(code).any(|start| start == ip)
+}
+
+/// Where the jumps back go, of the kinds that a region can contain.
+fn loop_starts(code: &Code) -> impl Iterator<Item = usize> {
+    code.iter().enumerate().filter_map(|(ip, op)| {
+        match *op {
+            I::Jump { target }
+            | I::JumpIf { target, .. }
+            | I::JumpIfNot { target, .. }
+            | I::JumpIfNull { target, .. }
+            | I::JumpIfNotNull { target, .. }
+            | I::BinaryBranch { target, .. }
+            | I::BinaryBranchIf { target, .. }
+            | I::BinaryIntBranch { target, .. }
+            | I::BinaryIntBranchIf { target, .. }
+            | I::InstanceOfBranch { target, .. }
+            | I::InstanceOfBranchIf { target, .. }
+            | I::IncLocalJump { target, .. } => Some(target.index()),
+            _ => None,
+        }
+        .filter(|&start| start <= ip)
+    })
+}
+
 fn runtime_candidate(f: &Function) -> bool {
     let code = &f.instructions;
-    if code.len() < 2 || code.len() > MAX_FUNCTION || constructor(f) {
+    if code.len() < 2
+        || code.len() > MAX_FUNCTION
+        || constructor(f)
+        || loop_starts(code).next().is_none()
+    {
         return false;
     }
     // The VM's method table is not available during the worker scan.
@@ -1714,7 +1785,10 @@ fn runtime_candidate(f: &Function) -> bool {
     };
     // A branch directly back to the VM saves no register writes. Default
     // loads alone also cost less than preparing a native window.
-    if !plan.worth_compiling(false) || (plan.layout.writes == 0 && plan.layout.effect.is_none()) {
+    if !plan.loops
+        || !plan.worth_compiling(false)
+        || (plan.layout.writes == 0 && plan.layout.effect.is_none())
+    {
         return false;
     }
     // A standalone property fetch or an early branch over a VM call is

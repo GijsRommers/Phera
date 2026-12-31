@@ -80,8 +80,57 @@ enum UnaryBody {
 }
 
 impl Machine<'_> {
+    /// Runs a loop of the frame in native code. A function whose loops turn
+    /// out to be short is left out for a while.
     #[inline(never)]
-    pub(super) fn try_run_jit(&mut self, position: Position) -> Option<FastExit> {
+    pub(super) fn run_native_loop(
+        &mut self,
+        position: Position,
+        arrival: super::Arrival,
+    ) -> Option<FastExit> {
+        use super::Arrival;
+        let function = position.frame.function;
+        let looping = arrival == Arrival::Looping;
+        if !matches!(arrival, Arrival::HandedOver(_))
+            && self.code.rests_from_native(function, looping)
+        {
+            return None;
+        }
+        let enough = match self.code.function(function).iterators {
+            0 => super::WORTH_COMPILED,
+            _ => super::WORTH_COMPILED_FOREACH,
+        };
+        let work = self.work;
+        let mut exit = self.try_run_jit(position);
+        let long_enough = match &exit {
+            None => false,
+            Some(FastExit::Deopt {
+                yield_now: false, ..
+            }) => self.work.saturating_sub(work) >= enough,
+            Some(_) => true,
+        };
+        match arrival {
+            // The runtime compiler counts the calls that it does not take yet.
+            Arrival::Called if exit.is_none() && phera_jit::runtime_enabled() => {}
+            Arrival::Called => self.code.native_ran(function, false, long_enough),
+            // A refusal costs little here, and the next loop may be another.
+            Arrival::Looping if exit.is_none() => {}
+            Arrival::Looping => self.code.native_ran(function, true, long_enough),
+            Arrival::HandedOver(entered) if long_enough => self.code.handed_over(entered, true),
+            Arrival::HandedOver(_) | Arrival::Aligning => {}
+        }
+        if !long_enough
+            && self.code.facts(function).fast_candidate.only_native()
+            && let Some(FastExit::Deopt { left_again, .. }) = &mut exit
+        {
+            // Nothing else calls for the way through here.
+            *left_again = Some(function);
+        }
+        exit
+    }
+
+    #[inline(never)]
+    fn try_run_jit(&mut self, position: Position) -> Option<FastExit> {
         let frame = position.frame;
         let facts = self.code.facts(frame.function);
         let dispatch = if frame.has_iterators() {

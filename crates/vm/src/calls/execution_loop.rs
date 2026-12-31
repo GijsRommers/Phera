@@ -64,6 +64,39 @@ const TIER_TWO_AT_MOST: usize = 4096;
 /// Going into Tier 2 and out again costs about what this many rounds or calls
 /// in it save.
 const WORTH_ENTERING: usize = 64;
+/// The same for native code: 12 to 16 rounds of a loop when its code is warm
+/// in the processor's caches, about 64 when it is not.
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const WORTH_COMPILED: usize = 24;
+/// And for a `foreach`, which native code goes through Rust for. Each element
+/// counts for two there.
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const WORTH_COMPILED_FOREACH: usize = 64;
+
+/// How many more rounds or calls Tier 2 does at most to get to the start of a
+/// loop, where native code can go on with it.
+const TO_LOOP_START: usize = 8;
+
+/// How the VM comes to the place where Tier 2 or native code may take over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// By a call or a return.
+    Called,
+    /// From a loop that has run for a while.
+    Looping,
+    /// The same, after the first rounds in Tier 2, which came from this function.
+    HandedOver(FunctionIndex),
+    /// Tier 2 goes on until it is at the start of a loop.
+    Aligning,
+}
 
 /// Why the async shell got control back.
 pub(crate) enum BatchExit {
@@ -658,14 +691,11 @@ impl<'a> Machine<'a> {
             }
         }
         let mut facts = self.code.facts(frame.function);
-        if !hot
-            && facts.fast_candidate > crate::function_facts::FastCandidate::Late
-            && facts.fast_state.get() == FastState::Active
-        {
+        if !hot && facts.resumes_fast(ip) {
             let position = Position { frame, ip };
             let after = match guarded {
-                true => self.try_run_fast_chain::<true>(position, compiled, count),
-                false => self.try_run_fast_chain::<false>(position, compiled, count),
+                true => self.try_run_fast_chain::<true>(position, compiled, count, true),
+                false => self.try_run_fast_chain::<false>(position, compiled, count, true),
             };
             match after {
                 Ok(next) => {
@@ -775,13 +805,14 @@ impl<'a> Machine<'a> {
                                 executed = 0;
                                 self.work = work;
                                 let position = Position { frame, ip };
-                                let after =
-                                    match guarded {
-                                        true => self
-                                            .try_run_fast_chain::<true>(position, compiled, count),
-                                        false => self
-                                            .try_run_fast_chain::<false>(position, compiled, count),
-                                    };
+                                let after = match guarded {
+                                    true => self.try_run_fast_chain::<true>(
+                                        position, compiled, count, false,
+                                    ),
+                                    false => self.try_run_fast_chain::<false>(
+                                        position, compiled, count, false,
+                                    ),
+                                };
                                 match after {
                                     Ok(after) => {
                                         frame = after.frame;
@@ -841,13 +872,12 @@ impl<'a> Machine<'a> {
                 }
             }
             let mut facts = self.code.facts(position.frame.function);
-            if facts.fast_candidate > crate::function_facts::FastCandidate::Late
-                && facts.fast_state.get() == FastState::Active
-            {
+            if facts.resumes_fast(ip) {
                 match self.try_run_fast_chain::<GUARDED>(
                     Position { ip, ..position },
                     COMPILED,
                     false,
+                    true,
                 ) {
                     Ok(next) => {
                         position.frame = next.frame;
@@ -1114,6 +1144,7 @@ impl<'a> Machine<'a> {
                                     match self.try_run_fast_chain::<GUARDED>(
                                         Position { ip, ..position },
                                         COMPILED,
+                                        false,
                                         false,
                                     ) {
                                         Ok(after) => {
@@ -1598,14 +1629,17 @@ impl<'a> Machine<'a> {
         {
             position
         } else {
-            self.try_run_fast_chain::<GUARDED>(position, compiled, false)?
+            self.try_run_fast_chain::<GUARDED>(position, compiled, false, true)?
         };
         // It ran long enough, or to the end of the function: the values that
         // Tier 2 does not take may be gone. The end of a function that is
         // late says nothing: its loops may be too short to come in for.
         let long_enough = self.work.saturating_sub(work) >= WORTH_ENTERING;
         if state == FastState::Resting && (long_enough || (!late && self.stack.depth() < depth)) {
-            self.code.facts(function).fast_state.set(FastState::Active);
+            let facts = self.code.facts(function);
+            if !facts.only_loops_native() {
+                facts.fast_state.set(FastState::Active);
+            }
         } else if late && !long_enough && self.work != work {
             self.code.rest_from_fast(function, function);
         }
@@ -1620,7 +1654,8 @@ impl<'a> Machine<'a> {
     /// Try running a chain of Tier-2 candidate frames without taking `&mut position`
     /// so `position` stays 100% register-allocated inside `Machine::run`.
     /// With `COMPILED`, a frame Tier 2 cannot run that has a compiled body
-    /// goes on in the compiled chain.
+    /// goes on in the compiled chain. `looping` says that `position` may be
+    /// inside a loop that has run for a while.
     #[cold]
     #[inline(never)]
     fn try_run_fast_chain<const GUARDED: bool>(
@@ -1628,11 +1663,17 @@ impl<'a> Machine<'a> {
         mut position: Position,
         compiled: bool,
         count: bool,
+        mut looping: bool,
     ) -> Result<Position, LoopExit> {
         let start = position;
         loop {
             let (entered, work) = (position.frame.function, self.work);
-            let exit = self.try_run_fast(position);
+            let was_looping = std::mem::take(&mut looping);
+            let arrival = match was_looping && position.ip != 0 {
+                true => Arrival::Looping,
+                false => Arrival::Called,
+            };
+            let exit = self.try_run_fast(position, arrival);
             #[cfg(all(
                 feature = "runtime-jit",
                 target_os = "linux",
@@ -1646,6 +1687,7 @@ impl<'a> Machine<'a> {
                     CallKind::Closure | CallKind::Constructor
                 )
                 && phera_jit::aot::installed()
+                && self.code.facts(entered).starts_native()
             {
                 self.packaged_frame_entry(position)
             } else {
@@ -1674,6 +1716,7 @@ impl<'a> Machine<'a> {
                     position = next;
                     if let Some(callee_idx) = compile_callee {
                         self.code.compile_fast_callee(callee_idx);
+                        looping = was_looping;
                         continue;
                     }
                     if let Some(left) = left_again
@@ -1728,10 +1771,16 @@ impl<'a> Machine<'a> {
         Ok(position)
     }
 
-    /// Try to run the current frame on the Tier-2 compact register VM.
+    /// Try to run the current frame on the Tier-2 compact register VM, or in
+    /// native code: from the start, or from inside a loop that has run for a
+    /// while.
     #[cold]
     #[inline(never)]
-    fn try_run_fast(&mut self, mut position: Position) -> Option<crate::fast_tier::FastExit> {
+    fn try_run_fast(
+        &mut self,
+        mut position: Position,
+        arrival: Arrival,
+    ) -> Option<crate::fast_tier::FastExit> {
         let frame = position.frame;
         let extras_blocked = frame.has_called()
             || (frame.has_extras()
@@ -1752,17 +1801,35 @@ impl<'a> Machine<'a> {
         {
             return None;
         }
+        #[cfg(not(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let native = false;
         #[cfg(all(
             feature = "runtime-jit",
             target_pointer_width = "64",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if !self.count_instructions && !self.ids.has_doomed() && phera_jit::native_enabled() {
-            if let Some(exit) = self.try_run_jit(position) {
+        let native =
+            !self.count_instructions && !self.ids.has_doomed() && phera_jit::native_enabled();
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if native {
+            let facts = self.code.facts(frame.function);
+            let looks = match position.ip {
+                0 => facts.starts_native(),
+                _ => !matches!(arrival, Arrival::Called | Arrival::Aligning),
+            };
+            if looks && let Some(exit) = self.run_native_loop(position, arrival) {
                 return Some(exit);
             }
             use crate::function_facts::FastCandidate;
-            let candidate = self.code.facts(frame.function).fast_candidate;
+            let candidate = facts.fast_candidate;
             if candidate == FastCandidate::Native
                 || candidate == FastCandidate::NativeLoop && position.ip == 0
             {
@@ -1788,11 +1855,25 @@ impl<'a> Machine<'a> {
         {
             return None;
         }
+        // The first rounds of a loop that native code may go on with: Tier 2
+        // stops when its work reaches the limit.
+        let (before, depth) = (self.work, self.stack.depth());
+        let first_rounds = native
+            && match arrival {
+                Arrival::Called => true,
+                Arrival::Looping => !self.starts_loop(position),
+                Arrival::HandedOver(_) | Arrival::Aligning => false,
+            }
+            && before + WORTH_ENTERING < YIELD_AFTER_STEPS
+            && entry_fast.hand_over.as_ref().is_some_and(|it| it.due());
         let fast_stack = self
             .fast_stack
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
         fast_stack.scratch.echo_open = self.echo.is_some_and(crate::output::EchoGate::allows);
         let waiting = cfg!(debug_assertions) && self.ids.holds_released();
+        if first_rounds {
+            self.work = YIELD_AFTER_STEPS - WORTH_ENTERING;
+        }
         if frame.has_iterators() && entry_fast.loops > 0 {
             let loops = &mut fast_stack.scratch.loops;
             position.frame =
@@ -1834,7 +1915,101 @@ impl<'a> Machine<'a> {
             waiting || !self.ids.holds_released(),
             "Tier 2 leaves every release that runs a destructor to the interpreter"
         );
+        if first_rounds {
+            drop(table);
+            return Some(self.after_first_rounds(exit, (before, depth), frame.function));
+        }
         Some(exit)
+    }
+
+    /// Whether native code could go on with a loop from `position`.
+    fn starts_loop(&self, position: Position) -> bool {
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        return phera_jit::starts_loop(
+            &self.code.facts(position.frame.function).instructions,
+            position.ip,
+        );
+        #[cfg(not(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            let _ = position;
+            false
+        }
+    }
+
+    /// Tier 2 ran `entered`, at `depth` on the stack, for at most
+    /// [`WORTH_ENTERING`] rounds and calls, with `work` done before that. A
+    /// loop that is still running goes on in native code, or else in Tier 2.
+    fn after_first_rounds(
+        &mut self,
+        mut exit: crate::fast_tier::FastExit,
+        (mut work, depth): (usize, usize),
+        entered: FunctionIndex,
+    ) -> crate::fast_tier::FastExit {
+        use crate::fast_tier::FastExit;
+        let mut allowed = WORTH_ENTERING;
+        let mut left = TO_LOOP_START;
+        loop {
+            let position = match exit {
+                FastExit::Deopt {
+                    position,
+                    yield_now: true,
+                    ..
+                } => {
+                    if self.ids.has_doomed() {
+                        return exit;
+                    }
+                    work += allowed;
+                    position
+                }
+                _ => {
+                    work += self.work.saturating_sub(YIELD_AFTER_STEPS - allowed);
+                    match exit {
+                        // Out of a function that the loop called.
+                        FastExit::Returned(position) if self.stack.depth() >= depth => position,
+                        _ => {
+                            self.work = work;
+                            return exit;
+                        }
+                    }
+                }
+            };
+            self.work = work;
+            let stopped = FastExit::Deopt {
+                position,
+                yield_now: false,
+                left_again: None,
+                compile_callee: None,
+            };
+            // A call counts too: Tier 2 can stop halfway through a round.
+            let at_start = self.stack.depth() == depth
+                && position.frame.function == entered
+                && self.starts_loop(position);
+            if at_start || left == 0 {
+                self.code.handed_over(entered, false);
+                let arrival = match at_start {
+                    true => Arrival::HandedOver(entered),
+                    false => Arrival::Aligning,
+                };
+                return self.try_run_fast(position, arrival).unwrap_or(stopped);
+            }
+            left -= 1;
+            allowed = 1;
+            self.work = YIELD_AFTER_STEPS - allowed;
+            let Some(next) = self.try_run_fast(position, Arrival::Aligning) else {
+                self.work = work;
+                self.code.handed_over(entered, false);
+                return stopped;
+            };
+            exit = next;
+        }
     }
 
     /// Out-of-line entry to [`Machine::step`] for cold callers (`interpret_one`,

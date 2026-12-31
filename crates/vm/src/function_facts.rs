@@ -91,28 +91,29 @@ pub(crate) enum FastState {
 
 impl FastCandidate {
     /// Computed once per worker and unit revision, including native leaves.
-    pub(crate) fn classify(body: &phera_bytecode::Function, local: Option<u32>) -> Self {
+    /// The second answer says whether native code can start with the function.
+    pub(crate) fn classify(body: &phera_bytecode::Function, local: Option<u32>) -> (Self, bool) {
         let candidate = crate::fast_tier::lower::classify_fast_candidate(body, local);
         #[cfg(all(
             feature = "runtime-jit",
             target_pointer_width = "64",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if (candidate == Self::None || candidate == Self::Late && body.iterators > 0)
-            // Native entry leaves PHP return, throw and finally dispatch
-            // in the VM. Tier 2 keeps its own handler exclusion.
-            && (body.handlers.is_empty() || body.name != "{main}")
+        // Native entry leaves PHP return, throw and finally dispatch
+        // in the VM. Tier 2 keeps its own handler exclusion.
+        if (body.handlers.is_empty() || body.name != "{main}")
             && !body.is_generator
             && !body.returns_reference
-            && phera_jit::entry_candidate(body)
         {
-            return if candidate == Self::Late {
-                Self::NativeLoop
-            } else {
-                Self::Native
+            let starts = phera_jit::entry_candidate(body);
+            let kind = match candidate {
+                Self::None if starts || phera_jit::loop_candidate(body) => Self::Native,
+                Self::Late if starts && body.iterators > 0 => Self::NativeLoop,
+                other => other,
             };
+            return (kind, starts && kind != Self::Late);
         }
-        candidate
+        (candidate, false)
     }
 
     #[inline(always)]
@@ -136,6 +137,23 @@ impl FastCandidate {
             6 => Self::NativeLoop,
             _ => Self::None,
         }
+    }
+
+    /// Whether native code runs such a function and Tier 2 does not.
+    #[inline(always)]
+    pub(crate) fn only_native(self) -> bool {
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        return self == Self::Native;
+        #[cfg(not(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        false
     }
 
     /// Where Tier 2 may take such a function over at first.
@@ -316,6 +334,51 @@ impl FunctionFacts {
     /// `calls::callback_bodies` runs: it has been looked at.
     pub(crate) const CALL_BODY_SEEN: u8 = 1 << 5;
     pub(crate) const CALL_SHORT_BODY: u8 = 1 << 6;
+
+    /// Native code can start with the function: with a loop, and what comes
+    /// before it. No other function looks for native code when it is called.
+    pub(crate) const STARTS_NATIVE: u8 = 1 << 7;
+
+    /// See [`Self::STARTS_NATIVE`].
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn starts_native(&self) -> bool {
+        self.call_flags.get() & Self::STARTS_NATIVE != 0
+    }
+
+    /// Records what [`crate::worker_code::FastCandidates`] found.
+    pub(crate) fn set_candidate(&mut self, (kind, native): (FastCandidate, bool)) {
+        self.fast_candidate = kind;
+        if native {
+            *self.call_flags.get_mut() |= Self::STARTS_NATIVE;
+        }
+        self.reset_state();
+    }
+
+    /// Where Tier 2 or native code may take the function over at first.
+    pub(crate) fn reset_state(&self) {
+        self.fast_state.set(match self.only_loops_native() {
+            true => FastState::Resting,
+            false => self.fast_candidate.first_state(),
+        });
+    }
+
+    /// Only native code runs the function, and only from inside a loop.
+    pub(crate) fn only_loops_native(&self) -> bool {
+        self.fast_candidate.only_native() && self.call_flags.get() & Self::STARTS_NATIVE == 0
+    }
+
+    /// Whether Tier 2 or native code looks at `ip` when the VM comes back to
+    /// the function there.
+    #[inline(always)]
+    pub(crate) fn resumes_fast(&self, ip: usize) -> bool {
+        self.fast_candidate > FastCandidate::Late
+            && (self.fast_state.get() == FastState::Active
+                || ip != 0 && self.fast_candidate.only_native())
+    }
 
     /// Whether the function's file declares `strict_types=1`.
     #[inline(always)]

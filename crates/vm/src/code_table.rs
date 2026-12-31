@@ -1043,7 +1043,7 @@ impl CodeTable {
                 // By the time a loop has run for a while, its calls have
                 // found their functions again.
                 let facts = &functions[index];
-                facts.fast_state.set(facts.fast_candidate.first_state());
+                facts.reset_state();
             }
             stays
         });
@@ -1671,6 +1671,17 @@ impl CodeTable {
         }
     }
 
+    /// Tier 2 stopped in a loop of `function` for native code to go on with
+    /// it, which it did if `accepted`.
+    pub(crate) fn handed_over(&self, function: FunctionIndex, accepted: bool) {
+        if let Some(crate::fast_tier::FastEntry::Compiled(fast)) =
+            self.fast_tier.borrow().get(function.index())
+            && let Some(hand_over) = &fast.hand_over
+        {
+            hand_over.done(accepted);
+        }
+    }
+
     /// Lazily compile a newly reached Tier-2 callee (e.g. a cross-unit method
     /// or constructor) without requiring it to contain its own hot loop.
     #[cold]
@@ -1832,10 +1843,8 @@ impl CodeTable {
         let mut rests = self.fast_rests.borrow_mut();
         let length = (Rest::of(&mut rests, function).length * 2).clamp(64, 4096);
         for resting in [function, entry] {
-            *Rest::of(&mut rests, resting) = Rest {
-                length,
-                left: length,
-            };
+            let rest = Rest::of(&mut rests, resting);
+            (rest.length, rest.left) = (length, length);
             self.facts(resting).fast_state.set(FastState::Resting);
         }
     }
@@ -1847,14 +1856,44 @@ impl CodeTable {
         let mut rests = self.fast_rests.borrow_mut();
         let rest = Rest::of(&mut rests, function);
         if late && rest.length == 0 {
-            *rest = Rest {
-                length: 32,
-                left: Self::LATE_AFTER,
-            };
+            (rest.length, rest.left) = (32, Self::LATE_AFTER);
         }
         let left = &mut rest.left;
         *left = left.saturating_sub(u16::try_from(rounds).unwrap_or(u16::MAX));
         *left > 0
+    }
+}
+
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+impl CodeTable {
+    /// Whether `function` stays out of native code this time, because its
+    /// loops were too short to pay for the way in and out. It is asked when
+    /// the function is called, and apart from that inside a loop that has been
+    /// `looping` for a while.
+    pub(crate) fn rests_from_native(&self, function: FunctionIndex, looping: bool) -> bool {
+        let mut rests = self.fast_rests.borrow_mut();
+        let left = &mut Rest::of(&mut rests, function).native[usize::from(looping)].1;
+        let rests = *left > 0;
+        *left = left.saturating_sub(1);
+        rests
+    }
+
+    /// Native code ran for `function`. After a short time the function is left
+    /// out, twice as long as the time before. A loop that is running already
+    /// comes by only every 64 rounds or more, so that one waits less often.
+    pub(crate) fn native_ran(&self, function: FunctionIndex, looping: bool, long_enough: bool) {
+        let mut rests = self.fast_rests.borrow_mut();
+        let rest = &mut Rest::of(&mut rests, function).native[usize::from(looping)];
+        let most = if looping { 32 } else { 1024 };
+        let length = match long_enough {
+            true => 0,
+            false => (rest.0 * 2).clamp(8, most),
+        };
+        *rest = (length, length);
     }
 }
 
@@ -1866,6 +1905,14 @@ struct Rest {
     length: u16,
     /// What is left of it.
     left: u16,
+    /// The same for native code, in times that it could have been entered: by
+    /// a call, and from inside a loop.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    native: [(u16, u16); 2],
 }
 
 impl Rest {
@@ -2031,8 +2078,7 @@ impl LoadParts {
             .enumerate()
         {
             if !candidates.is_none() {
-                facts.fast_candidate = candidates.get(offset);
-                facts.fast_state.set(facts.fast_candidate.first_state());
+                facts.set_candidate(candidates.get(offset));
             }
             facts.first_site = first_site;
             first_site += body.method_sites.len() as u32;
@@ -2154,6 +2200,35 @@ mod tests {
         code.load(&unit);
         drop(unit);
         assert!(weak.upgrade().is_some());
+    }
+
+    /// Each short run in native code keeps the function out for longer. A long
+    /// one lets it in again at once.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn short_native_loops_rest() {
+        let code = CodeTable::default();
+        let function = super::FunctionIndex(3);
+        for (looping, most) in [(false, 1024), (true, 32)] {
+            let chances_lost = || {
+                (0..5000)
+                    .take_while(|_| code.rests_from_native(function, looping))
+                    .count()
+            };
+            assert_eq!(chances_lost(), 0);
+            for expected in [8, 16, 32, 64, 128, 256, 512, 1024, 2048] {
+                code.native_ran(function, looping, false);
+                assert_eq!(chances_lost(), expected.min(most));
+            }
+            code.native_ran(function, looping, true);
+            assert_eq!(chances_lost(), 0);
+            code.native_ran(function, looping, false);
+            assert_eq!(chances_lost(), 8);
+        }
     }
 
     #[tokio::test]

@@ -28,7 +28,8 @@ use crate::code_table::{FunctionIndex, LoadParts};
 
 /// Tier-2 eligibility for a new revision, folded into the worker template.
 ///
-/// Packs 4 bits per function (`FastCandidate`, 16 functions per `u64`).
+/// Packs 4 bits per function (3 for the `FastCandidate`, 1 for a native start,
+/// 16 functions per `u64`).
 #[derive(Clone, Default)]
 pub(crate) enum FastCandidates {
     /// No function in this unit is a Tier-2 candidate.
@@ -47,10 +48,9 @@ impl FastCandidates {
         use crate::function_facts::FastCandidate;
         let total = 1 + unit.functions.len();
         let mut words = vec![0u64; total.div_ceil(16)];
-        let mut mark = |offset: usize, kind: FastCandidate| {
-            if kind != FastCandidate::None {
-                words[offset / 16] |= u64::from(kind as u8) << ((offset % 16) * 4);
-            }
+        let mut mark = |offset: usize, (kind, native): (FastCandidate, bool)| {
+            let bits = u64::from(kind as u8 | u8::from(native) << 3);
+            words[offset / 16] |= bits << ((offset % 16) * 4);
         };
         mark(0, FastCandidate::classify(&unit.main, None));
         for (idx, func) in unit.functions.iter().enumerate() {
@@ -68,22 +68,18 @@ impl FastCandidates {
         matches!(self, Self::None)
     }
 
+    /// The kind of a function, and whether native code can start with it.
     #[inline(always)]
-    pub(crate) fn get(&self, offset: usize) -> crate::function_facts::FastCandidate {
+    pub(crate) fn get(&self, offset: usize) -> (crate::function_facts::FastCandidate, bool) {
         use crate::function_facts::FastCandidate;
-        match self {
-            Self::None => FastCandidate::None,
-            Self::Small(mask) => {
-                if offset < 16 {
-                    FastCandidate::from_bits(((mask >> (offset * 4)) & 0b1111) as u8)
-                } else {
-                    FastCandidate::None
-                }
-            }
-            Self::Large(words) => words.get(offset / 16).map_or(FastCandidate::None, |word| {
-                FastCandidate::from_bits(((word >> ((offset % 16) * 4)) & 0b1111) as u8)
-            }),
-        }
+        let word = match self {
+            Self::None => 0,
+            Self::Small(mask) if offset < 16 => *mask,
+            Self::Small(_) => 0,
+            Self::Large(words) => words.get(offset / 16).copied().unwrap_or(0),
+        };
+        let bits = (word >> ((offset % 16) * 4)) as u8;
+        (FastCandidate::from_bits(bits & 0b111), bits & 0b1000 != 0)
     }
 }
 
@@ -318,11 +314,9 @@ mod tests {
         );
         let (other, _) = worker.load(&hot, &leases);
         let candidates = super::FastCandidates::scan(&hot);
-        assert_eq!(
-            candidates.get(0),
-            crate::function_facts::FastCandidate::None
-        );
-        assert_eq!(candidates.get(1), crate::function_facts::FastCandidate::All);
+        use crate::function_facts::FastCandidate;
+        assert_eq!(candidates.get(0), (FastCandidate::None, false));
+        assert_eq!(candidates.get(1).0, FastCandidate::All);
         assert!(!Rc::ptr_eq(&first, &other));
         assert!(Rc::ptr_eq(&other, &worker.load(&hot, &leases).0));
         let id = hot.metadata.as_ref().unwrap().id;

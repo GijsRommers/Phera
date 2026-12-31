@@ -1370,8 +1370,9 @@ Only after A and B, because a faster way to run instructions gains little
 while each call still costs what it costs now.
 
 - On x86-64 and AArch64, the CLI enables the runtime JIT for scripts.
-  `phera serve` leaves it off unless `PHERA_JIT=1` is set. Hot numeric
-  regions run on a private scalar window. The VM resumes at the first
+  `phera serve` leaves it off unless `PHERA_JIT=1` is set. `PHERA_JIT=0`
+  also turns off the compiled code of a package. Hot numeric
+  loops run on a private scalar window. The VM resumes at the first
   unexecuted instruction after a guard fails.
 - The larger gain for web applications is section 5: serving requests from
   an already loaded application instead of starting it for each request.

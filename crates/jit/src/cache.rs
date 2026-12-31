@@ -254,6 +254,7 @@ mod tests {
     use phera_bytecode::{BinaryOp, Reg};
     use phera_value::Value;
 
+    /// A loop of one round, because only loops are compiled.
     fn code(rhs: i32) -> Code {
         vec![
             I::BinaryInt {
@@ -261,6 +262,12 @@ mod tests {
                 lhs: Reg(0),
                 op: BinaryOp::Add,
                 rhs,
+            },
+            I::BinaryIntBranchIf {
+                op: BinaryOp::Less,
+                lhs: Reg(1),
+                rhs: 0,
+                target: phera_bytecode::Target(0),
             },
             I::Return { src: Reg(1) },
         ]

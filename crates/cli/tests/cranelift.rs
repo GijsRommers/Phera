@@ -1,5 +1,5 @@
-//! Exercise the package as an executable. Disable JIT compilation so a
-//! successful trace can only come from the installed native text.
+//! Exercise the package as an executable. Only code from the package itself
+//! writes the `aot exit` lines that these tests look for.
 #![forbid(unsafe_code)]
 #![cfg(all(
     target_os = "linux",
@@ -19,7 +19,7 @@ const PHERA: &str = env!("CARGO_BIN_EXE_phera");
 fn command(root: &Path, exe: impl AsRef<Path>) -> Command {
     let mut cmd = Command::new(exe.as_ref());
     cmd.current_dir(root)
-        .env("PHERA_JIT", "0")
+        .env_remove("PHERA_JIT")
         .env("PHERA_AOT_TRACE", "1")
         .env("PATH", "");
     cmd
@@ -117,6 +117,10 @@ fn self_contained_side_exits_and_image_isolation() {
         );
         assert!(!external || !trace.contains("aot exit"), "{trace}");
     }
+    let out = ok(command(root, &app).env("PHERA_JIT", "0"));
+    let trace = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.stdout, expected.as_bytes(), "{trace}");
+    assert!(!trace.contains("aot exit"), "{trace}");
     // Damage the checksum without changing executable permissions.
     let mut file = open_package_for_rewrite(&app, true);
     file.seek(SeekFrom::End(-1)).unwrap();
@@ -139,9 +143,11 @@ fn hot_calls_order_text_without_dropping_cold_code() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let script = r#"<?php
-function cold($x) { return (((($x + 1) * 2) + 3) * 4) + 5; }
-function hot($x) { return (((($x + 1) * 2) + 3) * 4) + 6; }
-echo hot(1), " ", cold(2);
+function plain($x) { return (((($x + 1) * 2) + 3) * 4) + 5; }
+function cold($x) { for ($i = 0; $i < 3; ++$i) $x = ($x + 1) * 2 + 3; return $x; }
+function hot($x) { for ($i = 0; $i < 3; ++$i) $x = ($x + 1) * 2 + 4; return $x; }
+function walk($a) { $s = 0; foreach ($a as $v) $s += $v * 3; return $s; }
+echo hot(1), " ", cold(2), " ", plain(2), " ", walk([1, 2, 3]);
 "#;
     fs::write(root.join("index.php"), script).unwrap();
     let hash = phera_aot::blake2b_128(script.as_bytes())
@@ -149,7 +155,7 @@ echo hot(1), " ", cold(2);
         .concat();
     fs::write(
         root.join("order.json"),
-        format!(r#"[{{"source_hash":"{hash}","ordinal":2,"calls":99}}]"#),
+        format!(r#"[{{"source_hash":"{hash}","ordinal":3,"calls":99}}]"#),
     )
     .unwrap();
     let out = ok(command(root, PHERA).args([
@@ -165,13 +171,31 @@ echo hot(1), " ", cold(2);
     ]));
     let log = String::from_utf8_lossy(&out.stderr);
     let entries: Vec<_> = log.lines().filter(|l| l.starts_with("compiled ")).collect();
-    assert_eq!(entries.len(), 2, "{log}");
+    // Each function has an entry at its start and one at its loop.
+    let [first, second, third, fourth, fifth, ..] = entries[..] else {
+        panic!("{log}")
+    };
     assert!(
-        entries[0].contains(" hot @0") && entries[0].contains("offset=0"),
+        first.contains(" hot @0") && first.contains("offset=0"),
         "{log}"
     );
-    assert!(entries[1].contains(" cold @0"), "{log}");
-    assert_eq!(ok(&mut command(root, root.join("app"))).stdout, b"34 41");
+    assert!(second.contains(" hot @"), "{log}");
+    assert!(
+        third.contains(" cold @0") && fourth.contains(" cold @"),
+        "{log}"
+    );
+    // What comes before a `foreach` leads into its loop.
+    assert!(fifth.contains(" walk @0"), "{log}");
+    // Without a loop the way into native code and out again costs more.
+    assert!(
+        log.lines()
+            .any(|l| l.contains(" plain @0") && l.contains("no loop to repay")),
+        "{log}"
+    );
+    assert_eq!(
+        ok(&mut command(root, root.join("app"))).stdout,
+        b"50 51 41 18"
+    );
 }
 
 struct Server(Child);
@@ -315,18 +339,22 @@ final class Counter {
     let script = r#"<?php
 require __DIR__ . '/counter.php';
 function transform(Counter $c, int $x) {
-    return (($c->step + $c->add($x)) * 2 + 5) * 3;
+    for ($i = 0; $i < 3; ++$i) $x = (($c->step + $c->add($x)) * 2 + 5) * 3;
+    return $x;
 }
 function twice(int $x): int { return $x * 2; }
 function forward(int $x): int { return twice($x); }
-function scale(int $x) { return (((forward($x) + 1) * 2) + 3) * 4; }
+function scale(int $x) {
+    for ($i = 0; $i < 3; ++$i) $x = (((forward($x) + 1) * 2) + 3) * 4;
+    return $x;
+}
 $c = new Counter(7);
 for ($i = 0; $i < 40; ++$i) echo transform($c, $i), " ", scale($i), "\n";
 try { echo transform($c, PHP_INT_MAX); }
 catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 "#;
     fs::write(root.join("index.php"), script).unwrap();
-    let reference = ok(command(root, PHERA).arg("index.php"));
+    let reference = ok(command(root, PHERA).arg("index.php").env("PHERA_JIT", "0"));
     if let Some(php) = std::env::var_os("PHERA_PHP") {
         assert_eq!(
             ok(Command::new(php).arg(root.join("index.php"))).stdout,
@@ -365,6 +393,48 @@ catch (TypeError $e) { echo $e->getMessage(), "\n"; }
                 .any(|line| line.starts_with(&format!("aot exit {name} "))
                     && !line.ends_with("work=0")),
             "{log}\n{exits}"
+        );
+    }
+}
+
+/// The start of these functions has no native code. Tier 2 runs `build` and
+/// not `late`. The loops of both still get native code once they have run for
+/// a while.
+#[test]
+fn a_loop_after_other_code_runs_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("index.php"),
+        r#"<?php
+function late($n) {
+    $o = new stdClass;
+    $o->s = 1;
+    $s = 0;
+    for ($i = 0; $i < $n; ++$i) { $s += $i % 7; }
+    $o->s += $s;
+    return $o->s;
+}
+function build($n) {
+    $list = [];
+    for ($i = 0; $i < $n; ++$i) { $list[] = $i * 2; }
+    return $list;
+}
+echo late(3), " ", late(30000), " ", count(build(3)), " ", array_sum(build(1000));
+"#,
+    )
+    .unwrap();
+    ok(command(root, PHERA).args(["build", "--target", "cli", "-o", "app"]));
+    let out = ok(&mut command(root, root.join("app")));
+    assert_eq!(out.stdout, b"4 89996 3 999000");
+    let trace = String::from_utf8_lossy(&out.stderr);
+    for name in ["late", "build"] {
+        assert!(
+            trace
+                .lines()
+                .any(|line| line.starts_with(&format!("aot exit {name} "))
+                    && !line.ends_with("work=0")),
+            "{name}: {trace}"
         );
     }
 }
