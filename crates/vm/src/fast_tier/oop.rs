@@ -570,6 +570,15 @@ fn concat<const DUE: bool>(consts: &[Value], window: &mut Window<'_, DUE>, op: F
         _ => None,
     };
     let (left, right) = (op.imm as usize, op.b as usize);
+    // Nothing joined to a text is that text, not a copy.
+    let whole = match (text(left), text(right)) {
+        (Some(b""), Some(_)) => window.lent(right, consts),
+        (Some(_), Some(b"")) => window.lent(left, consts),
+        _ => None,
+    };
+    if let Some(whole) = whole.map(crate::fast::duplicate) {
+        return window.write_value(op.a as usize, whole);
+    }
     let (Some(left), Some(right)) = (
         text(left).or_else(|| scalar_text(window.t[left], window.v[left], &mut left_digits)),
         text(right).or_else(|| scalar_text(window.t[right], window.v[right], &mut right_digits)),

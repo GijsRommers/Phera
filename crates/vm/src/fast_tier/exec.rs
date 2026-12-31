@@ -506,6 +506,21 @@ fn str_append_helper<const DUE: bool>(
             Some(Some(Value::String(s))) => {
                 // Another handle, as the left operand is in the same heap.
                 let right = s.clone();
+                let held = v[loc] as usize;
+                // A text joined to nothing is shared, not copied.
+                if lt == TAG_CONST && consts.get(held).is_some_and(is_empty_text) {
+                    let slot = dynamic_calls::put(heap, free_heap, Value::String(right));
+                    (t[loc], v[loc]) = (TAG_HEAP, u64::from(slot));
+                    *has_heap = true;
+                    return true;
+                }
+                if lt == TAG_HEAP
+                    && let Some(Some(left)) = heap.get_mut(held)
+                    && is_empty_text(left)
+                {
+                    *left = Value::String(right);
+                    return true;
+                }
                 let bytes = right.as_bytes();
                 return str_append_owned_bytes(t, v, loc, bytes, has_heap, heap, free_heap, consts);
             }
@@ -518,6 +533,15 @@ fn str_append_helper<const DUE: bool>(
         }
     };
     str_append_owned_bytes(t, v, loc, rhs_bytes, has_heap, heap, free_heap, consts)
+}
+
+#[inline(always)]
+fn is_empty_text(value: &Value) -> bool {
+    match value {
+        Value::InternedStr(text) => text.as_bytes().is_empty(),
+        Value::String(text) => text.as_bytes().is_empty(),
+        _ => false,
+    }
 }
 
 /// The text of an integer, a boolean or null. A float's depends on the
@@ -564,6 +588,9 @@ fn str_append_owned_bytes<const DUE: bool>(
     if lt == TAG_HEAP {
         let idx = v[loc] as usize;
         match heap.get_mut(idx) {
+            // Nothing joined to a text leaves it as it is, also when it is
+            // shared.
+            Some(Some(Value::String(_) | Value::InternedStr(_))) if rhs_bytes.is_empty() => true,
             Some(Some(Value::String(s))) => {
                 s.push_bytes(rhs_bytes);
                 true
@@ -581,6 +608,9 @@ fn str_append_owned_bytes<const DUE: bool>(
         let mut digits = [0u8; 20];
         let lhs_bytes = if lt == TAG_CONST {
             match consts.get(v[loc] as usize) {
+                Some(Value::InternedStr(_) | Value::String(_)) if rhs_bytes.is_empty() => {
+                    return true;
+                }
                 Some(Value::InternedStr(s)) => s.as_bytes(),
                 Some(Value::String(s)) => s.as_bytes(),
                 _ => return false,
