@@ -41,6 +41,7 @@ use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::fast_values::string_offset_element;
 use crate::function_facts::FunctionFacts;
 use crate::magic_properties::PropertyHook;
 use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
@@ -378,6 +379,11 @@ impl Machine<'_> {
                     None => return None,
                 },
                 Value::Null if quiet => return Some(Value::Null),
+                // `ord($this->text[$at])`
+                Value::InternedStr(_) | Value::String(_) if at + 1 == steps.len() => {
+                    let key = self.registers.value_at(base + register.index())?;
+                    return string_offset_element(current.as_str_bytes()?, key, quiet);
+                }
                 _ => return None,
             }
         }
