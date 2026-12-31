@@ -91,6 +91,7 @@ pub fn register(
             params: entry.params,
             handler,
             id: phera_extension_api::NativeId::NONE,
+            depends_on: entry.depends_on,
         });
     }
 }

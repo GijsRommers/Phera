@@ -5,8 +5,8 @@ use phera_extension_api::value::{
     NoDiagnostics, NumVal, is_numeric, loose_equals, parse_numeric, strict_equals,
 };
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    Context, DependsOn, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args,
 };
 
 use crate::arguments::required_array;
@@ -252,7 +252,8 @@ pub(super) const IN_ARRAY: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("strict", ParamType::Bool).optional(),
     ],
     in_array,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn in_array(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

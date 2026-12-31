@@ -5,8 +5,8 @@
 use phera_extension_api::value::Shared;
 
 use phera_extension_api::{
-    Context, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
-    args,
+    Context, DependsOn, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType,
+    PhpArray, Value, args,
 };
 
 use super::combine_recursive::combine_pair;
@@ -44,7 +44,8 @@ const ARRAY_MERGE: FunctionEntry = FunctionEntry::lean(
     "array_merge",
     &[Param::new("arrays", ParamType::Array).variadic()],
     array_merge,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_merge(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let merged = PhpArray::merged(arrays(arguments));
@@ -118,7 +119,8 @@ const ARRAY_REPLACE_RECURSIVE: FunctionEntry = FunctionEntry::sync(
         Param::new("replacements", ParamType::Array).variadic(),
     ],
     array_replace_recursive,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_replace_recursive(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     combine(context, arguments, Collision::Replace)

@@ -18,7 +18,7 @@ use crate::{
     spl_autoload::SplAutoload,
 };
 use phera_bytecode::{BinaryOp, BuiltinFrame, CallResult, Instruction as I, PathBase, Reg};
-use phera_extension_api::{NativeError, RequestState};
+use phera_extension_api::{DependsOn, NativeError, RequestState};
 use phera_value::Value;
 use std::path::PathBuf;
 
@@ -31,6 +31,9 @@ pub(super) struct Probe {
     captured: Option<Checkpoint>,
     dependencies: Dependencies,
     pending: Option<Pending>,
+    /// Set while a function runs whose registration says that it uses no
+    /// extension state: how often the state was used before.
+    state_uses: Option<u32>,
 }
 
 // Paths and dependency checks are append-only during observation. A saved
@@ -55,6 +58,7 @@ impl Vm {
             captured: None,
             dependencies: Default::default(),
             pending: None,
+            state_uses: None,
         }));
     }
 
@@ -164,6 +168,7 @@ impl Vm {
                 self.describe_native_call(&instruction);
                 self.execute::<false>(instruction, stop, work)?
             };
+            self.check_state_uses();
             if let Some(exit) = exit {
                 if stop == 0 && matches!(exit, BatchExit::Returned(_)) {
                     self.cancel_prefix();
@@ -183,6 +188,35 @@ impl Vm {
                 self.check_execution_time()?;
                 return Ok(BatchExit::Yield);
             }
+        }
+    }
+
+    /// Whether every request gets the same from a call of `entry`, whatever
+    /// its arguments are.
+    fn prefix_native(&self, entry: &phera_extension_api::FunctionEntry, probe: &mut Probe) -> bool {
+        match entry.depends_on {
+            DependsOn::Unknown => false,
+            DependsOn::Arguments => {
+                probe.state_uses = Some(self.state.uses());
+                true
+            }
+            DependsOn::Worker => true,
+        }
+    }
+
+    /// Debug builds check what the registration of the function that just
+    /// ran says about extension state. A diagnostic can use the state too,
+    /// and ends the observation anyway.
+    fn check_state_uses(&mut self) {
+        let uses = self.state.uses();
+        let Some(probe) = self.snapshot.prefix.as_mut() else {
+            return;
+        };
+        if let Some(before) = probe.state_uses.take() {
+            debug_assert!(
+                before == uses || self.diagnostic_reporter.raised != 0,
+                "a function declared to depend on its arguments used extension state"
+            );
         }
     }
 
@@ -315,7 +349,7 @@ impl Vm {
         let Ok(entry) = self.native_entry(id) else {
             return false;
         };
-        if native(entry.name) {
+        if self.prefix_native(&entry, probe) {
             return true;
         }
         if entry.name == "assert" {
@@ -338,8 +372,10 @@ impl Vm {
         probe.pending.is_some()
     }
 
-    /// New instructions, dynamic symbol tables and unknown extension calls
-    /// terminate observation.
+    /// Whether an instruction does the same in every request, so that the
+    /// copy can be taken after it. What is not known to stops the
+    /// observation. A new instruction has to be listed here: there is no
+    /// rest to fall into.
     fn prefix_instruction(&self, op: I, probe: &mut Probe) -> bool {
         let frame = self.current().unwrap();
         let unit = frame.unit();
@@ -441,7 +477,11 @@ impl Vm {
                 result,
             } => {
                 let name = &unit.symbols[function.index()].name;
-                if native(name) {
+                if self
+                    .registry
+                    .get_folded_function(name)
+                    .is_some_and(|entry| self.prefix_native(entry, probe))
+                {
                     return true;
                 }
                 if name == "assert" {
@@ -603,7 +643,62 @@ impl Vm {
             | I::DeclareConstant { .. }
             | I::Capture { .. }
             | I::MakeClosure { .. } => true,
-            _ => false,
+            // Other operands than the ones above can call PHP code, read
+            // request input or report something.
+            I::IncDecProp { .. }
+            | I::Cast { .. }
+            | I::AssignOp { .. }
+            | I::AssignOpTake { .. }
+            | I::BuiltinFrame { .. } => false,
+            // Output, the end of the script, and code or names that are
+            // only known when they run.
+            I::Echo { .. }
+            | I::Exit { .. }
+            | I::Eval { .. }
+            | I::BindDynamicGlobal { .. }
+            | I::DynamicMethodCall { .. }
+            | I::FetchDynamicClassConstant { .. } => false,
+            // Diagnostics, and what changes how they are reported.
+            I::Raise { .. }
+            | I::BeginSilence
+            | I::EndSilence
+            | I::AttributeDiagnostics
+            | I::ReturnMissing => false,
+            // Frames that the copy cannot hold: a running generator, a
+            // `finally` block or an exception on its way.
+            I::GeneratorStart
+            | I::Yield { .. }
+            | I::YieldFrom { .. }
+            | I::GeneratorReturn { .. }
+            | I::FinallyCall { .. }
+            | I::FinallyReturn { .. }
+            | I::FinallyDiscard { .. }
+            | I::Throw { .. } => false,
+            // Not looked at yet. Most only change VM state that a fork
+            // copies, but some can call a hook, a destructor or an
+            // autoloader.
+            I::UnsetLocal { .. }
+            | I::UnsetPath { .. }
+            | I::IncDecLocal { .. }
+            | I::IncLocalJump { .. }
+            | I::IncDecPath { .. }
+            | I::AssignOpPath { .. }
+            | I::IssetLocal { .. }
+            | I::IssetPath { .. }
+            | I::Clone { .. }
+            | I::MakeReference { .. }
+            | I::BindReference { .. }
+            | I::BindStatic { .. }
+            | I::InitStatic { .. }
+            | I::FetchClassConstant { .. }
+            | I::ArraySpread { .. }
+            | I::ArrayPushReference { .. }
+            | I::ArraySetReference { .. }
+            | I::IterStartReference { .. }
+            | I::SendSpread { .. }
+            | I::NameArgument { .. }
+            | I::MakeCallable { .. }
+            | I::ReturnReference { .. } => false,
         }
     }
 }
@@ -645,33 +740,6 @@ fn php_target(target: &CallTarget) -> bool {
         CallTarget::User(_) | CallTarget::Closure(_) => true,
         _ => false,
     }
-}
-
-fn native(name: &str) -> bool {
-    matches!(
-        name,
-        "getcwd"
-            | "rtrim"
-            | "in_array"
-            | "array_keys"
-            | "array_merge"
-            | "dirname"
-            | "basename"
-            | "strtr"
-            | "strpos"
-            | "strrpos"
-            | "substr"
-            | "str_contains"
-            | "str_starts_with"
-            | "str_ends_with"
-            | "trim"
-            | "ltrim"
-            | "strlen"
-            | "strtolower"
-            | "version_compare"
-            | "extension_loaded"
-            | "array_replace_recursive"
-    )
 }
 
 impl Snapshot {
