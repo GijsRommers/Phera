@@ -583,6 +583,7 @@ impl Context for Vm {
             location,
             native,
             trace_location: Some(caller),
+            announces: false,
         };
         // Compile warnings bypass the PHP handler. If an earlier deprecation
         // queued a callback, publish later warnings only if that callback returns.

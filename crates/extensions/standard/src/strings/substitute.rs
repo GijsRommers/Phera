@@ -3,8 +3,8 @@
 
 use phera_extension_api::value::{integer_digits, to_int};
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult, Param,
-    ParamType, PhpArray, Value, args, prepare_call, prepare_single_argument,
+    ArrayKey, Context, DependsOn, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult,
+    Param, ParamType, PhpArray, Value, args, prepare_call, prepare_single_argument,
 };
 
 use smallvec::SmallVec;
@@ -211,7 +211,8 @@ const STRTR: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("to", ParamType::Mixed).optional(),
     ],
     strtr,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 /// The parameters of each form, which decide how the arguments are prepared.
 const STRTR_PAIRS: &[Param] = &[

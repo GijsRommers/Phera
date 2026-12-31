@@ -6,7 +6,7 @@
 
 use crate::frameless;
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, Value, args,
+    DependsOn, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, Value, args,
 };
 
 /// These read their arguments where the caller put them.
@@ -22,7 +22,8 @@ pub(super) const FUNCTIONS: &[FunctionEntry] = &[
 /// strlen("héllo"); // 6: é takes two bytes in UTF-8
 /// ```
 const STRLEN: FunctionEntry =
-    FunctionEntry::lean("strlen", &[Param::new("string", ParamType::String)], strlen);
+    FunctionEntry::lean("strlen", &[Param::new("string", ParamType::String)], strlen)
+        .depends_on(DependsOn::Arguments);
 
 fn strlen(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Int(frameless::strlen(args::bytes(arguments, 0))))
@@ -57,7 +58,8 @@ const STRTOLOWER: FunctionEntry = FunctionEntry::lean(
     "strtolower",
     &[Param::new("string", ParamType::String)],
     strtolower,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn strtolower(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);

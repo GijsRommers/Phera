@@ -100,6 +100,7 @@ impl Projection {
             ops,
             skipped: (1 << ops.len()) - 2,
             input_mask: 1,
+            loops: false,
             layout: Layout {
                 projection: Some(projection),
                 writes: bit(*src)?,

@@ -115,6 +115,11 @@ pub fn open_current(abi: impl FnOnce() -> [u8; 16]) -> Result<Option<Application
         return Err("native package version, architecture or checksum mismatch".into());
     }
     let image = AotImage::from_bytes(Arc::from(image), Some(abi())).map_err(|e| e.to_string())?;
+    // The checks above also hold when the code stays unused.
+    let (index, text) = match crate::asked_for() {
+        Some(false) => Default::default(),
+        _ => (index, text),
+    };
     let entries = bind(&image, index, text.len())?;
     let trace = std::env::var_os("PHERA_AOT_TRACE").is_some();
     let text = if text.is_empty() {
@@ -127,9 +132,12 @@ pub fn open_current(abi: impl FnOnce() -> [u8; 16]) -> Result<Option<Application
         entries,
         trace,
     });
-    CURRENT
-        .set(Arc::downgrade(&program))
-        .map_err(|_| "native application already installed")?;
+    // Without an entry there is nothing to look for when a function is called.
+    if !program.entries.is_empty() {
+        CURRENT
+            .set(Arc::downgrade(&program))
+            .map_err(|_| "native application already installed")?;
+    }
     Ok(Some(Application {
         image,
         _program: program,

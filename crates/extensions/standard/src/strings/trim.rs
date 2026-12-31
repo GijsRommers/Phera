@@ -4,7 +4,9 @@
 //! [`character_mask`] reads such a list, for `addcslashes` and
 //! `str_word_count` as well.
 
-use phera_extension_api::{FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args};
+use phera_extension_api::{
+    DependsOn, FunctionEntry, NativeEnv, NativeResult, Param, ParamType, Value, args,
+};
 
 pub(super) const FUNCTIONS: &[FunctionEntry] = &[TRIM, LTRIM, RTRIM, CHOP];
 
@@ -117,7 +119,8 @@ const TRIM: FunctionEntry = FunctionEntry::lean(
         Param::new("characters", ParamType::String).optional(),
     ],
     trim,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn trim(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "trim", Side::Both)
@@ -136,7 +139,8 @@ const LTRIM: FunctionEntry = FunctionEntry::lean(
         Param::new("characters", ParamType::String).optional(),
     ],
     ltrim,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn ltrim(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "ltrim", Side::Left)
@@ -155,7 +159,8 @@ const RTRIM: FunctionEntry = FunctionEntry::lean(
         Param::new("characters", ParamType::String).optional(),
     ],
     rtrim,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn rtrim(context: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     trim_with(context, arguments, "rtrim", Side::Right)

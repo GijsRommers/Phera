@@ -2,8 +2,8 @@
 //! `pathinfo('a/b.txt')` separates the suffix.
 
 use phera_extension_api::{
-    ArrayKey, ConstantValue, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType,
-    PhpArray, PhpString, Registry, Value, args,
+    ArrayKey, ConstantValue, DependsOn, FunctionEntry, NativeEnv, NativeError, NativeResult, Param,
+    ParamType, PhpArray, PhpString, Registry, Value, args,
 };
 
 use crate::mutations::PATH;
@@ -21,8 +21,12 @@ pub fn register(registry: &mut Registry) {
         PATH,
         Param::new("suffix", ParamType::String).with_default(ConstantValue::String("")),
     ];
-    registry.function(FunctionEntry::lean("dirname", DIR_PARAMS, dirname));
-    registry.function(FunctionEntry::lean("basename", BASE_PARAMS, base_name));
+    registry.function(
+        FunctionEntry::lean("dirname", DIR_PARAMS, dirname).depends_on(DependsOn::Arguments),
+    );
+    registry.function(
+        FunctionEntry::lean("basename", BASE_PARAMS, base_name).depends_on(DependsOn::Arguments),
+    );
     registry.function(FunctionEntry::lean("pathinfo", INFO_PARAMS, pathinfo));
     for (name, value) in [
         ("PATHINFO_DIRNAME", DIRNAME),

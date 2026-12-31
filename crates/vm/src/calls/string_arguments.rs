@@ -69,6 +69,13 @@ impl Vm {
         if self.parameter_left_open(function, &call, slots).is_some() {
             return Ok(());
         }
+        if self.announce_call(function) {
+            let flags = &mut self.call_stack.top_call_mut()?.flags;
+            flags.insert(CallFlags::ANNOUNCED);
+            if !self.error_handlers.pending.is_empty() {
+                Box::pin(self.drain_error_handlers()).await?;
+            }
+        }
         let flags = &mut self.call_stack.top_call_mut()?.flags;
         flags.insert(CallFlags::CHECKED_ONCE);
         for index in 0..count {

@@ -195,6 +195,63 @@ fn native_forwarders_guard_the_whole_call_before_moving_the_argument() {
     }
 }
 
+/// Each round has a call after the loop's head. A slice that cannot pay for
+/// another one ends at the head and not at the call.
+#[test]
+fn slices_end_between_two_rounds() {
+    let code: Code = vec![
+        I::BinaryInt {
+            op: Op::Add,
+            dst: Reg(1),
+            lhs: Reg(1),
+            rhs: 1,
+        },
+        I::CallDirect {
+            function: FunctionId(0),
+            args: Reg(1),
+            count: 1,
+            dst: Reg(2),
+            result: CallResult::Used,
+            by_copy: true,
+        },
+        I::AssignOp {
+            op: Op::Add,
+            local: Reg(0),
+            src: Reg(2),
+        },
+        I::BinaryIntBranchIf {
+            op: Op::Less,
+            lhs: Reg(1),
+            rhs: 100,
+            target: Target(0),
+        },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::resolve(&code, 0, &|_| {
+        Some(Leaf {
+            op: Op::Multiply,
+            rhs: 2,
+            depth: 3,
+        })
+    })
+    .unwrap();
+    let slots = [Some(Value::Int(0)), Some(Value::Int(0)), None];
+    // (budget, rounds): a round costs four units, and the next needs four
+    // to get past its call.
+    for (budget, rounds) in [(8, 2), (9, 2), (11, 2), (12, 3), (500, 100)] {
+        let mut w = plan.layout.load(&slots, &[], &|_| None).unwrap();
+        let native = native::Native::compile(&plan, &w).unwrap();
+        let result = native.invoke(&mut w, budget, &[]);
+        let end = match rounds {
+            100 => (500 - 399) << 32 | 4,
+            _ => 0,
+        };
+        assert_eq!(result, end, "{budget}");
+        assert!(matches!(w.value(0), Some(Value::Int(sum)) if sum == rounds * (rounds + 1)));
+    }
+}
+
 #[test]
 fn same_code_reloads_request_inputs_and_guards_changed_types() {
     let code = vec![
@@ -241,7 +298,7 @@ fn same_code_reloads_request_inputs_and_guards_changed_types() {
 }
 
 #[test]
-fn short_loop_exit_commits_before_cooling_down_and_retrying() {
+fn short_loop_exit_commits_and_can_go_in_again() {
     let count = I::IncLocalJump {
         local: Reg(0),
         delta: 1,
@@ -313,8 +370,7 @@ fn short_loop_exit_commits_before_cooling_down_and_retrying() {
     exit.commit(|r, v| slots[r] = v);
     assert!(matches!(slots[0], Some(Value::Int(3))));
     slots[0] = Some(Value::Int(-500));
-    assert!(run(&slots).is_none());
-    let retry = (0..256).find_map(|_| run(&slots)).unwrap();
+    let retry = run(&slots).unwrap();
     assert_eq!((retry.ip, retry.work), (1, 128));
     assert!(run(&slots).is_some());
 }
@@ -349,9 +405,15 @@ fn disabled_worker_does_not_schedule_native_entries() {
                 op: Op::Add,
                 lhs: Reg(0),
                 rhs: 1,
-                dst: Reg(1),
+                dst: Reg(0),
             },
-            I::Return { src: Reg(1) },
+            I::BinaryIntBranchIf {
+                op: Op::Less,
+                lhs: Reg(0),
+                rhs: 100,
+                target: Target(0),
+            },
+            I::Return { src: Reg(0) },
         ]
         .into(),
         ..Function::default()
@@ -362,21 +424,39 @@ fn disabled_worker_does_not_schedule_native_entries() {
 }
 
 #[test]
-fn entry_scan_keeps_cheap_and_unsupported_prefixes_out_of_dispatch() {
+fn entry_scan_takes_only_loops_that_stay_in_the_region() {
     let candidate = |ops: Vec<I>| {
         runtime_candidate(&Function {
             instructions: ops.into(),
             ..Function::default()
         })
     };
-    let branch = I::BinaryBranch {
+    let again = |target| I::BinaryBranchIf {
         op: Op::Less,
         lhs: Reg(0),
         rhs: Reg(1),
-        target: Target(2),
+        target: Target(target),
+    };
+    let binary = |op| I::Binary {
+        op,
+        lhs: Reg(0),
+        rhs: Reg(1),
+        dst: Reg(0),
     };
     let ret = I::Return { src: Reg(0) };
-    assert!(!candidate(vec![branch, ret, I::ReturnNull]));
+    let add = binary(Op::Add);
+    assert!(candidate(vec![add, again(0), ret]));
+    assert!(!candidate(vec![binary(Op::Concat), again(0), ret]));
+    // Forward jumps and straight code cannot earn back the way in and out.
+    assert!(!candidate(vec![again(2), add, ret]));
+    assert!(!candidate(vec![add, add, add, add, ret]));
+    let default = I::ReceiveDefault {
+        param: Reg(0),
+        passed: Target(2),
+    };
+    let init = I::LoadNull { dst: Reg(0) };
+    assert!(!candidate(vec![default, init, add, ret]));
+    assert!(candidate(vec![default, init, add, again(2), ret]));
     let alloc = I::New {
         class: phera_bytecode::SymbolId(0),
     };
@@ -384,64 +464,27 @@ fn entry_scan_keeps_cheap_and_unsupported_prefixes_out_of_dispatch() {
         dst: Reg(1),
         result: CallResult::Used,
     };
-    assert!(candidate(vec![alloc, call, I::Return { src: Reg(1) }]));
-    assert!(!candidate(vec![
-        alloc,
-        call,
-        I::Throw { source: Reg(1) },
-        I::ReturnNull
-    ]));
-    let default = I::ReceiveDefault {
-        param: Reg(0),
-        passed: Target(2),
-    };
-    let init = I::LoadNull { dst: Reg(0) };
-    assert!(!candidate(vec![default, init, ret]));
-    let binary = |op| I::Binary {
-        op,
-        lhs: Reg(0),
-        rhs: Reg(1),
-        dst: Reg(0),
-    };
-    assert!(!candidate(vec![default, init, binary(Op::Concat), ret]));
-    assert!(candidate(vec![default, init, binary(Op::Add), ret]));
-    let mut read = Function {
-        instructions: vec![
-            I::Fetch {
-                dst: Reg(0),
-                path: PathId(0),
-                mode: FetchMode::Read,
-            },
-            ret,
-        ]
-        .into(),
-        paths: vec![phera_bytecode::Path {
-            base: phera_bytecode::PathBase::Register(Reg(1)),
-            steps: vec![phera_bytecode::Step::Index(Reg(2))],
-        }],
-        ..Function::default()
-    };
-    assert!(runtime_candidate(&read));
-    read.paths[0]
-        .steps
-        .push(phera_bytecode::Step::Index(Reg(3)));
-    assert!(!runtime_candidate(&read));
     let store = I::AssignProp {
         object: Reg(0),
         src: Reg(0),
         path: PathId(0),
         is_this: true,
     };
-    assert!(candidate(vec![store, I::ReturnNull]));
+    // The region ends at the call or the write, before the jump back.
+    for body in [vec![alloc, call], vec![store], vec![add, store]] {
+        for end in [vec![ret], vec![again(0), ret]] {
+            assert!(!candidate([body.clone(), end].concat()));
+        }
+    }
     assert!(!runtime_candidate(&Function {
         name: "Foo::__construct".into(),
-        instructions: vec![store, I::ReturnNull].into(),
+        instructions: vec![add, again(0), I::ReturnNull].into(),
         ..Function::default()
     }));
 }
 
 #[test]
-fn short_bodies_and_stable_property_offsets() {
+fn loops_and_stable_property_offsets() {
     let code: Code = vec![
         I::FetchProp {
             dst: Reg(0),
@@ -449,6 +492,12 @@ fn short_bodies_and_stable_property_offsets() {
             path: PathId(0),
             mode: FetchMode::Read,
             is_this: true,
+        },
+        I::BinaryIntBranchIf {
+            op: Op::Less,
+            lhs: Reg(0),
+            rhs: 0,
+            target: Target(0),
         },
         I::Return { src: Reg(0) },
         I::ReturnNull,
@@ -487,7 +536,7 @@ fn short_bodies_and_stable_property_offsets() {
         assert!(read(1, 1).is_none());
     }
     let first = read(1, 2).unwrap();
-    assert_eq!((first.ip, first.work), (1, 0));
+    assert_eq!((first.ip, first.work), (2, 0));
     assert!(matches!(first.window.value(0), Some(Value::Int(2))));
     assert!(read(2, 3).is_none());
     assert!(matches!(
@@ -825,9 +874,8 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     let mut w = plan.layout.load(&slots, &[], &|_| None).unwrap();
     let native = native::Native::compile(&plan, &w).unwrap();
     let array = PhpArray::from_values([Value::Int(2), Value::Int(7), Value::from("3")], 3);
-    // Even an already hot header leaves a long, single-op loop to Tier 2.
     let mut cache = Cache::for_worker().unwrap();
-    let mut probe = |array: &PhpArray, tier_two| {
+    let mut probe = |array: &PhpArray| {
         cache.run(
             Dispatch::default(),
             Request {
@@ -835,7 +883,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
                 snapshot: Some(Snapshot {
                     array,
                     next: 0,
-                    tier_two,
+                    tier_two: false,
                 }),
                 code: &code,
                 ip: 1,
@@ -850,12 +898,8 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
             |_| None,
         )
     };
-    assert!(probe(&array, true).is_none());
-    assert_eq!(probe(&array, true).unwrap().work, 2);
-    let long = PhpArray::from_values((0..WORTH_ENTERING).map(|_| Value::Int(1)), WORTH_ENTERING);
-    assert!(probe(&long, true).is_none());
-    assert_eq!(probe(&long, false).unwrap().work, WORTH_ENTERING);
-    assert_eq!(probe(&array, true).unwrap().work, 2);
+    assert!(probe(&array).is_none());
+    assert_eq!(probe(&array).unwrap().work, 2);
     let run = |w: &mut Window, next, budget| {
         plan.layout
             .invoke(
@@ -895,6 +939,46 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
         out[2].as_ref().unwrap().as_str_bytes(),
         Some(b"3".as_slice())
     );
+}
+
+#[test]
+fn tier_two_keeps_long_walks_with_a_short_body() {
+    let iter = phera_bytecode::IterId(0);
+    let end = Target(0);
+    let (value, key) = (Reg(1), Reg(2));
+    let plain = I::IterNext { iter, value, end };
+    let keyed = I::IterNextKeyed {
+        iter,
+        key,
+        value,
+        end,
+    };
+    let walks = |next, length: usize, elements: usize, tier_two| {
+        let mut code = vec![next];
+        code.extend(vec![I::Nop; length]);
+        code.push(I::Jump { target: Target(0) });
+        let array = PhpArray::from_values((0..elements).map(|_| Value::Int(1)), elements);
+        tier_two_walks(&Request {
+            function: None,
+            snapshot: Some(Snapshot {
+                array: &array,
+                next: 0,
+                tier_two,
+            }),
+            code: &code.into(),
+            ip: 0,
+            slots: &[],
+            constants: &[],
+            budget: 128,
+            name: "walk",
+            resolve: &|_| None,
+        })
+    };
+    assert!(walks(plain, 1, 64, true) && !walks(plain, 1, 63, true));
+    assert!(walks(plain, 3, 256, true) && !walks(plain, 3, 255, true));
+    assert!(!walks(plain, 4, 256, true) && walks(keyed, 4, 256, true));
+    assert!(walks(keyed, 5, 256, true) && !walks(keyed, 6, 256, true));
+    assert!(!walks(plain, 1, 256, false));
 }
 
 #[test]
@@ -1410,6 +1494,8 @@ fn counter_resumes_before_overflow_and_after_completed_calls() {
     };
     assert_eq!(execute(0, 0, 1), (1, 0, 0, 0));
     assert_eq!(execute(0, 0, 6), (1, 6, 3, 6));
+    // One unit is left, which the call of a fourth round needs.
+    assert_eq!(execute(0, 0, 7), (1, 7, 3, 6));
     assert_eq!(execute(i64::MAX - 1, 0, 10), (1, 2, i64::MAX, i64::MAX));
     assert_eq!(execute(0, i64::MAX, 10), (3, 1, 1, i64::MAX));
     let alias = Method {

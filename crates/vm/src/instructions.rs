@@ -152,7 +152,7 @@ impl Vm {
             I::ReceiveDefault { param, passed } => self.receive_default(param, passed)?,
 
             I::Nop => {}
-            I::AttributeDiagnostics => self.function_attribute_diagnostics()?,
+            I::AttributeDiagnostics => self.function_attribute_diagnostics(),
             I::LoadNull { dst } => self.set(dst, Value::Null),
             I::LoadBool { dst, value } => self.set(dst, Value::Bool(value)),
             I::LoadInt { dst, value } => self.set(dst, Value::Int(i64::from(value))),

@@ -2,7 +2,8 @@
 //! "@")` is `"@b"`, `strspn("42 apples", "0123456789")` is 2.
 
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    DependsOn, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    Value, args,
 };
 
 use super::CaseSensitivity;
@@ -40,7 +41,8 @@ const SUBSTR: FunctionEntry = FunctionEntry::lean(
         Param::new("length", ParamType::Int).nullable().optional(),
     ],
     substr,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn substr(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);

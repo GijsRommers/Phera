@@ -113,6 +113,8 @@ impl CallFlags {
     /// The arguments were checked once already, up to the first that does not
     /// pass, and have given their diagnostics.
     pub(crate) const CHECKED_ONCE: Self = Self(1 << 11);
+    /// `#[Deprecated]` or `#[NoDiscard]` of the callee is reported already.
+    pub(crate) const ANNOUNCED: Self = Self(1 << 12);
     /// The general callee is a trampoline for __call or __callStatic.
     pub(crate) const MAGIC: Self = Self(1 << 5);
     /// A native window accepts one positional mixed argument by value.

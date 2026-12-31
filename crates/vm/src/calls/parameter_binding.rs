@@ -15,12 +15,15 @@ use crate::{Vm, types};
 
 impl Vm {
     /// Missing parameters and coercions are deferred until all argument expressions finish.
+    ///
+    /// Sets `announced` if this reported the callee's `#[Deprecated]`.
     pub(crate) fn bind_window(
         &mut self,
         entry: FunctionIndex,
         call: &PreparedCall,
         slots: ArgumentSlots,
         extra_named: &[(usize, PhpString)],
+        announced: &mut bool,
     ) -> Result<(), NativeError> {
         let facts = self.code.facts(entry);
         let function = self.code.function(entry);
@@ -43,7 +46,11 @@ impl Vm {
                 self.code.unit(entry).names[name.index()]
             )));
         }
-        for index in 0..function.parameters.len() {
+        let parameters = function.parameters.len();
+        if !*announced {
+            *announced = self.announce_call(entry);
+        }
+        for index in 0..parameters {
             self.bound_parameter = index as u32;
             let parameter = &self.code.function(entry).parameters[index];
             if parameter.variadic {

@@ -45,7 +45,7 @@ fn jit_on_off_and_php_agree_at_side_exits() {
 }
 
 #[test]
-fn explicit_returns_allow_straight_line_regions_and_direct_leaves() {
+fn only_loops_run_native_and_they_call_direct_leaves() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("returns.php");
     std::fs::write(
@@ -53,13 +53,18 @@ fn explicit_returns_allow_straight_line_regions_and_direct_leaves() {
         r#"<?php
 function leaf(int $x): int { return $x * 2; }
 function relay(int $x): int { return leaf($x); }
-function arithmetic(int $x) {
+function straight(int $x) {
     return (((((($x + 1) * 2 + 3) * 4 + 5) * 6 + 7) * 8 + 9) * 10);
 }
-function caller(int $x) {
-    return ((((((relay($x) + 1) * 2 + 3) * 4 + 5) * 6 + 7) * 8 + 9) * 10);
+function arithmetic(int $x) {
+    for ($i = 0; $i < 30; ++$i) $x = (($x + 1) * 2 + 3) % 1009;
+    return $x;
 }
-for ($i = 1; $i <= 64; ++$i) echo arithmetic($i), " ", caller($i), "\n";
+function caller(int $x) {
+    for ($i = 0; $i < 30; ++$i) $x = ((relay($x) + 1) * 2 + 3) % 1009;
+    return $x;
+}
+for ($i = 1; $i <= 64; ++$i) echo straight($i), " ", arithmetic($i), " ", caller($i), "\n";
 try { caller(PHP_INT_MAX); }
 catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 "#,
@@ -78,15 +83,80 @@ catch (TypeError $e) { echo $e->getMessage(), "\n"; }
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{log}");
         assert_eq!(out.stdout, oracle.stdout, "{log}");
-        for (name, work) in [("arithmetic", 0), ("caller", 2)] {
+        for name in ["arithmetic", "caller"] {
             assert_eq!(
                 log.lines()
-                    .any(|line| line.starts_with(&format!("jit exit {name} @0 -> "))
-                        && line.ends_with(&format!("work={work}"))
-                        && !line.contains("-> 0 ")),
+                    .any(|line| line.starts_with(&format!("jit exit {name} @"))
+                        && !line.ends_with("work=0")),
                 enabled == "1",
-                "{log}"
+                "{name}: {log}"
             );
+        }
+        // The way into native code and out again costs more than this saves.
+        assert!(!log.contains(" straight @"), "{log}");
+    }
+}
+
+/// Calls count as work. When that is spent, the loop goes on in native code
+/// after the pause, whatever the number of calls in a round.
+#[test]
+fn loops_with_calls_stay_native_from_slice_to_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("slices.php");
+    std::fs::write(
+        &file,
+        r#"<?php
+class Base { public function inherited() { return 1; } }
+class Child extends Base {
+    public function both() { return self::fixed() + parent::inherited(); }
+    public static function fixed() { return 2; }
+}
+function twice($x) { return $x * 2; }
+function methods($object) {
+    $sum = 0;
+    for ($i = 0; $i < 300000; $i++) { $sum += $object->both() + Child::fixed(); }
+    return $sum;
+}
+function direct() {
+    $sum = 0;
+    for ($i = 0; $i < 300000; $i++) { $sum += twice($i); }
+    return $sum;
+}
+echo methods(new Child), " ", direct(), "\n";
+"#,
+    )
+    .unwrap();
+    let php = phera_extension_api::testing::oracle::find_php().expect("PHP 8.5 required");
+    let oracle = Command::new(php).arg("-n").arg(&file).output().unwrap();
+    assert!(oracle.status.success(), "{oracle:?}");
+    for enabled in ["0", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_phera"))
+            .env("PHERA_JIT", enabled)
+            .env("PHERA_JIT_TRACE", "1")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(out.stdout, oracle.stdout, "{log}");
+        for name in ["methods", "direct"] {
+            // "jit exit methods @10 -> 10 work=65536"
+            let exits: Vec<(&str, &str)> = log
+                .lines()
+                .filter_map(|line| line.strip_prefix(&format!("jit exit {name} @")))
+                .map(|line| {
+                    let (from, rest) = line.split_once(" -> ").unwrap();
+                    (from, rest.split_once(' ').unwrap().0)
+                })
+                .collect();
+            if enabled == "0" {
+                assert!(exits.is_empty(), "{log}");
+                continue;
+            }
+            let (last, slices) = exits.split_last().expect("a native loop");
+            assert!(slices.len() >= 5, "{log}");
+            assert!(slices.iter().all(|(from, to)| from == to), "{log}");
+            assert_ne!(last.0, last.1, "{log}");
         }
     }
 }
