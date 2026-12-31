@@ -7,6 +7,7 @@
 ))]
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use phera_bytecode::{
@@ -1540,9 +1541,21 @@ pub struct Request<'a> {
     pub resolve: &'a dyn Fn(FunctionId) -> Option<Leaf>,
 }
 
+/// What `PHERA_JIT` stands for when it is not set.
+static ON_BY_DEFAULT: AtomicBool = AtomicBool::new(true);
+
+/// Compile at run time only when `PHERA_JIT` asks for it. Called before the
+/// workers start: a thread reads the setting once.
+pub fn disable_by_default() {
+    ON_BY_DEFAULT.store(false, Ordering::Relaxed);
+}
+
 thread_local! {
     // Candidate scans must not allocate the code cache on a cold worker.
-    static ENABLED: bool = std::env::var_os("PHERA_JIT").as_deref() != Some("0".as_ref());
+    static ENABLED: bool = match std::env::var_os("PHERA_JIT") {
+        Some(value) => value != "0",
+        None => ON_BY_DEFAULT.load(Ordering::Relaxed),
+    };
     static CACHE: RefCell<Option<Cache>> = RefCell::new(Cache::for_worker());
 }
 
