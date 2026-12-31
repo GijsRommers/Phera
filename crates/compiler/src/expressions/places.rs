@@ -131,9 +131,13 @@ impl Compiler<'_> {
         expression: &ast::Expression,
         mode: phera_bytecode::FetchMode,
     ) -> Result<Reg, CompileError> {
-        if matches!(&expression.kind, ast::ExpressionKind::Variable(ast::Variable::Named(name))
-            if name == "this")
-        {
+        if crate::helpers::is_this(expression) {
+            // `isset($this)` and `empty($this)` ask whether there is an
+            // object. `$this ?? $other` reads `$this`, which throws without
+            // one.
+            if mode == phera_bytecode::FetchMode::Quiet {
+                return self.compile_expression(expression);
+            }
             let destination = self.allocate_register()?;
             self.emit(
                 Instruction::ThisOrNull { destination },
