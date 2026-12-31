@@ -117,6 +117,8 @@ impl Vm {
         // like any class: its case objects are the request's, made on first
         // use (`EnumCases`). Only a file revision from the code cache has a
         // number to key the entry by: `eval`'d code's classes are the request's.
+        // So is a class made of one of these: the next request has another
+        // parent, which can have the same number.
         let shared = raised == self.diagnostic_reporter.raised
             && unit.metadata.is_some()
             && declaration.kind != ClassKind::Anonymous;
@@ -124,6 +126,7 @@ impl Vm {
             && let Some(dependencies) = dependencies
             && let Some(position) = position
             && let Some(class) = self.classes.at_position(position)
+            && let Some(held) = self.classes.outside_worker(&class, &dependencies)
         {
             for (number, _, _) in &imports {
                 self.code.keep_import(*number);
@@ -137,6 +140,7 @@ impl Vm {
                     lowercase_name: key,
                     dependencies,
                     imports,
+                    held,
                 },
             );
         } else if let Some(position) = position {
@@ -179,7 +183,10 @@ impl Vm {
                     }
                     return false;
                 }
-                !self.inherits_from_pending_type(&entry.dependencies)
+                entry.held.iter().all(|held| {
+                    let now = self.classes.by_number(held.index.number());
+                    now.is_some_and(|now| Rc::ptr_eq(now, held))
+                }) && !self.inherits_from_pending_type(&entry.dependencies)
             });
         match (found, missing.take()) {
             (Some(entry), _) => Reuse::Entry(entry),
