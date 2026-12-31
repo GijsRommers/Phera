@@ -77,18 +77,24 @@ impl Server {
     /// PHP's built-in server (`php -n -S`) on `root` with `workers`
     /// processes, to compare `phera serve` with.
     pub fn start_php(php: &Path, root: &Path, workers: usize) -> Self {
-        Self::start_php_with_router(php, root, workers, None)
+        Self::start_php_with_router(php, root, workers, &[], None)
+    }
+
+    /// PHP's built-in server with more options (`-d opcache...`).
+    pub fn start_php_with(php: &Path, root: &Path, options: &[&str]) -> Self {
+        Self::start_php_with_router(php, root, 1, options, None)
     }
 
     /// Runs PHP's built-in server with a PHP script routing every request.
     pub fn start_php_router(php: &Path, root: &Path, router: &Path) -> Self {
-        Self::start_php_with_router(php, root, 1, Some(router))
+        Self::start_php_with_router(php, root, 1, &[], Some(router))
     }
 
     fn start_php_with_router(
         php: &Path,
         root: &Path,
         workers: usize,
+        options: &[&str],
         router: Option<&Path>,
     ) -> Self {
         // Ask the system for a free port, then hand it to PHP.
@@ -98,7 +104,8 @@ impl Server {
             .port();
         let address = format!("127.0.0.1:{port}");
         let mut command = Command::new(php);
-        command.args(["-n", "-S", &address, "-t"]).arg(root);
+        command.arg("-n").args(options);
+        command.args(["-S", &address, "-t"]).arg(root);
         if workers > 1 {
             command.env("PHP_CLI_SERVER_WORKERS", workers.to_string());
         } else {
