@@ -54,6 +54,9 @@ pub(crate) struct FrameExtras {
     /// The line of the parameter whose argument was refused, in a frame that
     /// was entered only for the trace of that error.
     pub(crate) refused_at: Option<u32>,
+    /// The call reported the function's `#[Deprecated]` or `#[NoDiscard]`
+    /// before it bound the arguments: its first instruction does not.
+    pub(crate) announced: bool,
     /// A `__toString` entered for `$text . $object` (`crate::settled`).
     pub(crate) joined: Option<Joined>,
 }
@@ -153,6 +156,7 @@ impl FrameExtras {
             offset: None,
             joined: None,
             refused_at: None,
+            announced: false,
         }
     }
 
@@ -216,6 +220,7 @@ impl FrameExtras {
             && self.property_hook.is_none()
             && self.offset.is_none()
             && self.refused_at.is_none()
+            && !self.announced
             && !self.holds_magic_entry()
     }
 
@@ -239,6 +244,7 @@ impl FrameExtras {
         self.isset = IssetEntry::None;
         self.offset = None;
         self.refused_at = None;
+        self.announced = false;
         self.joined = None;
     }
 }
@@ -271,6 +277,7 @@ impl crate::snapshot::ForkCopy for FrameExtras {
             offset: None,
             joined: None,
             refused_at: None,
+            announced: self.announced,
         }
     }
 }

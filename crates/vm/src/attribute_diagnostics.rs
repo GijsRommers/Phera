@@ -1,10 +1,10 @@
 //! `#[Deprecated(message: 'Use newApi', since: '2')]` reports at the call site.
 
 use crate::calls::frame_view::FrameView;
+use crate::code_table::FunctionIndex;
 use crate::{Vm, diagnostics::SourceLocation};
 use phera_bytecode::reflection::{Attribute, Initializer};
 use phera_bytecode::{CallResult, Instruction};
-use phera_extension_api::NativeError;
 
 /// Whether the call that `caller` is making is a statement of its own, as in
 /// `f();`.
@@ -30,25 +30,55 @@ pub(crate) fn discards_result(caller: FrameView<'_>) -> bool {
 }
 
 impl Vm {
-    pub(crate) fn function_attribute_diagnostics(&mut self) -> Result<(), NativeError> {
+    /// The first instruction of a function with such an attribute.
+    pub(crate) fn function_attribute_diagnostics(&mut self) {
         let Some(frame) = self.current() else {
-            return Ok(());
+            return;
         };
-        let depth = self.call_stack.depth();
-        let caller = depth.checked_sub(2).and_then(|index| self.frame_at(index));
+        let function = frame.frame.function;
+        // Binding the arguments has done it already.
+        if frame.extras.announced {
+            self.call_stack.current_extras_mut().announced = false;
+            return;
+        }
+        let caller = self.call_stack.depth().checked_sub(2);
+        self.report_attributes(function, caller);
+    }
+
+    /// Reports the attributes of `function` before its arguments are looked
+    /// at, as PHP does: the running frame is still the caller. For a call
+    /// whose arguments can be refused or need code. Any other call leaves it
+    /// to the first instruction. Answers whether there was one to report.
+    pub(crate) fn announce_call(&mut self, function: FunctionIndex) -> bool {
+        let announces = matches!(
+            self.code.function(function).instructions.first(),
+            Some(Instruction::AttributeDiagnostics)
+        );
+        if announces {
+            let caller = self.call_stack.depth().checked_sub(1);
+            self.report_attributes(function, caller);
+        }
+        announces
+    }
+
+    /// `caller` is the depth of the frame that makes the call.
+    #[cold]
+    fn report_attributes(&mut self, function: FunctionIndex, caller: Option<usize>) {
+        let caller = caller.and_then(|depth| self.frame_at(depth));
         let location = caller.map(|caller| SourceLocation {
             file: caller.unit().file.clone(),
             line: caller.line(),
         });
         let discard = caller.is_some_and(discards_result);
-        let name = self.code.function_name(frame.frame.function);
+        let name = self.code.function_name(function);
         let is_method = name.contains("::") && !name.starts_with("{closure:");
         let kind = if is_method { "Method" } else { "Function" };
-        let Some(metadata) = frame
-            .function_id()
-            .and_then(|index| frame.unit().function_metadata.get(index))
+        let Some(metadata) = self
+            .code
+            .local(function)
+            .and_then(|index| self.code.unit(function).function_metadata.get(index))
         else {
-            return Ok(());
+            return;
         };
         let attrs = &metadata.declaration.attributes;
         let deprecated = attribute(attrs, "Deprecated")
@@ -76,7 +106,6 @@ impl Vm {
             self.attribute_warning(message);
         }
         self.diagnostic_location = previous;
-        Ok(())
     }
     pub(crate) fn attribute_deprecated(&mut self, message: String) {
         self.deprecation(16384, message);
@@ -105,6 +134,7 @@ impl Vm {
             location: self.location(),
             trace_location: None,
             native: None,
+            announces: true,
         };
         if self.handles_diagnostic(event.level) {
             self.enqueue_diagnostic(event);

@@ -39,6 +39,7 @@ impl Vm {
             message,
             location: self.location(),
             trace_location: None,
+            announces: false,
             native: Some(crate::error_traces::NativeTrace::new(
                 "trigger_error",
                 arguments,
