@@ -455,6 +455,10 @@ impl Vm {
 
             I::IterStart { iter, src, .. } => {
                 if !self.iter_start(iter, src)? {
+                    if self.expects_first_generator(src)? {
+                        self.repeat_instruction();
+                        return Ok(Some(BatchExit::GeneratorTracking));
+                    }
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
             }

@@ -121,13 +121,21 @@ impl Vm {
             SnapshotRefusal::state(name, "this extension's request state cannot be copied")
         })?;
         fork.drain();
+        if layout.is_none() {
+            fork.release_references();
+        }
         let property_references = Rc::new(std::cell::RefCell::new(Default::default()));
         for (original, keys) in natives.rebind.take() {
             let Some(copy) = fork.copy_at(original) else {
                 continue;
             };
+            if layout.is_none() {
+                dissolve_sole_references(&copy, &keys);
+            }
+            let mut bound = false;
             for key in keys {
                 if let Some(Value::Reference(cell)) = copy.get(&key) {
+                    bound = true;
                     crate::reference_holders::ReferenceHolders::track_object(
                         &property_references,
                         &copy,
@@ -141,6 +149,10 @@ impl Vm {
                         )
                     })?;
                 }
+            }
+            // An object without bookkeeping can stay from request to request.
+            if !bound && let Ok(mut payload) = copy.native_payload_mut() {
+                *payload = None;
             }
         }
         let mut snapshot = self.snapshot.forked();
@@ -278,4 +290,26 @@ impl Vm {
             None => Ok(()),
         }
     }
+}
+
+/// Turns the references in `keys` that no one else in the frozen graph holds
+/// into plain values. PHP code cannot tell them apart, and an object with a
+/// reference would be copied again for each request.
+///
+/// ```php
+/// foreach ($this->items as &$item) { … }   // $this->items was a reference
+/// unset($item);                            // and is one with one owner now
+/// Phera\snapshot();
+/// ```
+fn dissolve_sole_references(copy: &phera_value::Object, keys: &[phera_value::ArrayKey]) {
+    copy.update(|properties| {
+        for key in keys {
+            // Undeclared properties lost them when their array was copied.
+            if let Some(slot) = properties.slot_for(key, None)
+                && let Some(value) = properties.slot_mut(slot)
+            {
+                crate::typed_references::dissolve_property(copy, value);
+            }
+        }
+    });
 }

@@ -11,7 +11,8 @@
 //! What a reflection object knows about a class or function is metadata
 //! that never changes and is shared. What it refers to weakly (a closure,
 //! the object a `ReflectionObject` describes, a closure's `$this`) is
-//! replaced by the fork's copy.
+//! replaced by the fork's copy. An object with metadata alone stays from
+//! one request to the next, unless a request wrote to it.
 
 use phera_extension_api::value::Shared;
 use phera_extension_api::value::WeakValue;
@@ -23,7 +24,7 @@ use phera_extension_api::reflection::{
     AttributeInfo, ClassInfo, ConstantInfo, ExtensionInfo, FunctionInfo, FunctionTarget,
     MemberInfo, ReflectedType,
 };
-use phera_extension_api::value::Fork;
+use phera_extension_api::value::{Fork, Held};
 
 use crate::class::ReflectedClass;
 use crate::parameter::ReflectedParameter;
@@ -61,7 +62,7 @@ pub(crate) fn fork_state(
     if let Some(constant) = state.downcast_ref::<Rc<ConstantInfo>>() {
         return Ok(Box::new(constant.clone()));
     }
-    if let Some(extension) = state.downcast_ref::<ExtensionInfo>() {
+    if let Some(extension) = state.downcast_ref::<Rc<ExtensionInfo>>() {
         return Ok(Box::new(extension.clone()));
     }
     if let Some(reflected) = state.downcast_ref::<Rc<ReflectedType>>() {
@@ -76,14 +77,39 @@ pub(crate) fn fork_state(
     Err("its reflection state cannot be copied".into())
 }
 
+/// Whether a request's reflection object can serve the next one: `state` is
+/// metadata alone, which every fork shares. One with a weak handle on an
+/// object is made again for each request.
+pub(crate) fn keep_state(state: &dyn Any, _visit: &mut dyn FnMut(Held<'_>) -> bool) -> bool {
+    let class = |class: &ReflectedClass| class.object.is_none();
+    let function = |function: &Rc<FunctionInfo>| !refers_to_object(function);
+    state.is::<Rc<MemberInfo>>()
+        || state.is::<Rc<ClassInfo>>()
+        || state.is::<Rc<AttributeInfo>>()
+        || state.is::<Rc<ConstantInfo>>()
+        || state.is::<Rc<ReflectedType>>()
+        || state.is::<Rc<ExtensionInfo>>()
+        || state.is::<[u8; 20]>()
+        || state.downcast_ref().is_some_and(class)
+        || state.downcast_ref().is_some_and(function)
+        || state
+            .downcast_ref()
+            .is_some_and(|parameter: &ReflectedParameter| function(&parameter.function))
+}
+
+/// Whether a function's metadata has a weak handle on its closure or on
+/// that closure's `$this`.
+fn refers_to_object(function: &FunctionInfo) -> bool {
+    matches!(
+        function.target,
+        FunctionTarget::Closure(_) | FunctionTarget::ClosureInvoke(_)
+    ) || function.closure_this.is_some()
+}
+
 /// A function's metadata, with the fork's copies of the closure it
 /// describes and of that closure's `$this`.
 fn function_info(function: &Rc<FunctionInfo>, fork: &mut Fork<'_>) -> Rc<FunctionInfo> {
-    let refers = matches!(
-        function.target,
-        FunctionTarget::Closure(_) | FunctionTarget::ClosureInvoke(_)
-    ) || function.closure_this.is_some();
-    if !refers {
+    if !refers_to_object(function) {
         return function.clone();
     }
     let mut copy = FunctionInfo::clone(function);
