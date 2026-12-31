@@ -100,7 +100,7 @@ impl Compiler<'_> {
             return Ok(Some(destination));
         }
         if name == "in_array"
-            && let Some(search) = literal_search(arguments)
+            && let Some(search) = literal_search(arguments, |item| self.own_constant(item).cloned())
         {
             if let Some(found) = search.folded() {
                 return self.literal(Constant::Bool(found), line).map(Some);

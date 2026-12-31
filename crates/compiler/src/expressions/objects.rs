@@ -67,6 +67,12 @@ impl Compiler<'_> {
                 );
                 Ok(destination)
             }
+            ast::ExpressionKind::ClassConstant { .. }
+                if let Some(value) = self.own_constant(expression) =>
+            {
+                let value = value.clone();
+                self.literal(value, line)
+            }
             ast::ExpressionKind::ClassConstant {
                 class,
                 name: ast::MemberName::Identifier(name),
@@ -335,6 +341,37 @@ impl Compiler<'_> {
             "self" => Some(scope.to_owned()),
             _ => self.parent_scope.clone(),
         }
+    }
+
+    /// `self::LIMIT` in a method, when the class declares `const LIMIT = 10`
+    /// above it. PHP puts the value into the code as well
+    /// (`zend_try_ct_eval_class_const`): no other class can change what
+    /// `self::` or the class's own name reads. A closure can be bound to
+    /// another class, and a trait's `self` is the class that uses it.
+    pub(super) fn own_constant(&self, expression: &ast::Expression) -> Option<&Constant> {
+        let ast::ExpressionKind::ClassConstant {
+            class,
+            name: ast::MemberName::Identifier(name),
+        } = &expression.kind
+        else {
+            return None;
+        };
+        let ast::ExpressionKind::Name(class) = &class.kind else {
+            return None;
+        };
+        let members = self.literal_members.as_ref()?;
+        let value = members.get(&name.name)?.value.as_ref()?;
+        if self.trait_scope.is_some() || self.function.name.starts_with("{closure:") {
+            return None;
+        }
+        let own = class.text.eq_ignore_ascii_case("self")
+            || !class.text.eq_ignore_ascii_case("static")
+                && !class.text.eq_ignore_ascii_case("parent")
+                && self
+                    .class_scope
+                    .as_deref()?
+                    .eq_ignore_ascii_case(&self.resolve(class, crate::policies::NameKind::Class).0);
+        own.then_some(value)
     }
 
     /// Class names never use the function/constant global namespace fallback.
