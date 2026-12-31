@@ -1395,7 +1395,7 @@ enum Made {
     /// of values.
     Loop {
         calls: loops::Loop,
-        native: native::LoopCode,
+        native: Box<native::LoopCode>,
         versions: u8,
     },
 }
@@ -1608,7 +1608,7 @@ impl Cache {
             layout: Layout::default(),
             made: Made::Loop {
                 calls,
-                native,
+                native: Box::new(native),
                 versions,
             },
             slots: [u16::MAX; INPUTS],
