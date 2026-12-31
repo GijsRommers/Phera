@@ -2244,12 +2244,15 @@ mod tests {
     #[test]
     fn renewed_functions_look_for_native_code_like_new_ones() {
         use crate::function_facts::FastState;
-        // Only native code runs `sorted`, and only its loop. Tier 2 runs `sum`.
+        // Tier 2 does not run functions with a `try`, so only native code runs
+        // `rows`, and only from inside its loop. Tier 2 runs `sum`.
         let php = r#"<?php
-            function sorted(array $rows): void {
-                usort($rows, static fn($a, $b) => strcmp($a, $b));
-                header('X-Rows: ' . count($rows));
-                foreach ($rows as $row) { echo htmlspecialchars($row), "\n"; }
+            function rows(array $rows): void {
+                try {
+                    foreach ($rows as $row) { echo $row, "\n"; }
+                } finally {
+                    echo 'end';
+                }
             }
             function sum($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $i; } return $s; }
         "#;
@@ -2274,7 +2277,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(only_loops, 1, "only `sorted`");
+        let expected = usize::from(phera_jit::runtime_enabled());
+        assert_eq!(only_loops, expected, "only `rows`, and only with the JIT");
     }
 
     #[tokio::test]
