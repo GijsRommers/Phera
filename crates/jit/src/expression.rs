@@ -337,7 +337,10 @@ pub fn cached_return(
                         break;
                     }
                 }
-                let result = body.native.invoke(&mut window, budget as u64, slots);
+                let super::Made::Region(native) = &body.made else {
+                    return None;
+                };
+                let result = native.invoke(&mut window, budget as u64, slots);
                 let ip = result as u32 as usize;
                 if ip == 0 {
                     return None;
