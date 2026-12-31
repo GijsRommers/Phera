@@ -25,8 +25,8 @@ use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, MethodCall, NEW_CLASS_CONST, NEW_CONCAT,
-    NEW_COUNT, Op, STATIC_READ, STATIC_WRITE, StaticCall, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_INT,
-    TAG_NULL, TAG_UNINIT,
+    NEW_COUNT, NEW_FILLED, NEW_FILLED_TAKE, Op, STATIC_READ, STATIC_WRITE, StaticCall, TAG_BOOL,
+    TAG_CONST, TAG_FLOAT, TAG_INT, TAG_NULL, TAG_UNINIT,
 };
 
 const MAX_FAST_REGS: usize = 255;
@@ -661,6 +661,7 @@ fn is_supported_in_loop(function: &Function, inst: I) -> bool {
         | I::AssignConst { .. }
         | I::NewArray { .. }
         | I::ArrayPush { .. }
+        | I::ArrayFill { .. }
         | I::Move { .. }
         | I::Assign { .. }
         | I::AssignTake { .. }
@@ -763,6 +764,7 @@ fn is_not_native(inst: I) -> bool {
             | I::InitDynamicCall { .. }
             | I::New { .. }
             | I::NewArray { .. }
+            | I::ArrayFill { .. }
             | I::Binary {
                 op: BinaryOp::Concat,
                 ..
@@ -2038,6 +2040,26 @@ fn lower_body(
             }
             I::AppendLocal { local, src } | I::ArrayPush { array: local, src } => {
                 ops.push(FastOp::new(Op::ArrPush, local.0 as u8, src.0 as u8, 0, 0));
+                bc_ip.push(i as u32);
+            }
+            I::ArrayFill {
+                array,
+                src,
+                position,
+            } => {
+                let released = src.index() >= function.locals.len()
+                    && match next {
+                        Some(I::Clear { reg }) => reg == src,
+                        Some(I::ClearSet { registers }) => registers.contains(src),
+                        _ => false,
+                    };
+                let how = if released {
+                    NEW_FILLED_TAKE
+                } else {
+                    NEW_FILLED
+                };
+                let (array, src) = (array.0 as u8, src.0 as u8);
+                ops.push(FastOp::new(Op::NewValue, array, src, how, position.into()));
                 bc_ip.push(i as u32);
             }
             I::UnsetPath { path } => {
@@ -4170,6 +4192,7 @@ pub(crate) fn visit_reads(function: &Function, inst: I, read: &mut impl FnMut(Re
         I::JumpIf { condition, .. } | I::JumpIfNot { condition, .. } => read(condition),
         I::JumpIfNull { value, .. } | I::JumpIfNotNull { value, .. } => read(value),
         I::ArrayPush { array, src }
+        | I::ArrayFill { array, src, .. }
         | I::ArrayPushReference { array, src }
         | I::ArraySpread { array, src } => {
             read(array);

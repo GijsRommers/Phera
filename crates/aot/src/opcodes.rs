@@ -775,6 +775,10 @@ opcode_table! {
         encode => |w| { w.a = registers.first.0; w.d = registers.others; },
         decode(w) => Ok(Instruction::ClearSet { registers: RegisterSet { first: Reg(w.a), others: w.d } }),
     },
+    130 => ArrayFill { array, src, position } : "array:R,src:R,position:u16" {
+        encode => |w| { w.a = array.0; w.b = src.0; w.c = position; },
+        decode(w) => Ok(Instruction::ArrayFill { array: Reg(w.a), src: Reg(w.b), position: w.c }),
+    },
 }
 
 fn ensure_zero_rest(

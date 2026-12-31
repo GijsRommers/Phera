@@ -112,6 +112,7 @@ fn is_short(code: &[Instruction]) -> bool {
                         | I::ArrayKeyExists { .. }
                         | I::NewArray { .. }
                         | I::ArraySet { .. }
+                        | I::ArrayFill { .. }
                         | I::ArrayPush { .. }
                         | I::FetchIndex { .. }
                         | I::FetchProp { .. }

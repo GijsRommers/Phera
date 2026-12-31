@@ -401,6 +401,18 @@ impl Vm {
                     Shared::make_mut(array).push(value)?;
                     continue;
                 }
+                Instruction::ArrayFill {
+                    array,
+                    src: value,
+                    position,
+                } => {
+                    let value = slot(slots, value);
+                    let Some(Some(Value::Array(array))) = slots.slot_mut_at(array.index()) else {
+                        return Err(internal_error!("initializer array"));
+                    };
+                    phera_value::PhpArray::for_filling(array).fill(position.into(), value);
+                    continue;
+                }
                 Instruction::ArraySet {
                     array,
                     key,

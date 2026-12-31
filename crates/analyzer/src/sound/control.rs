@@ -83,6 +83,7 @@ pub(crate) fn branch_target(instruction: &Instruction) -> Option<Target> {
         | Instruction::NewArray { .. }
         | Instruction::ArrayPush { .. }
         | Instruction::ArraySet { .. }
+        | Instruction::ArrayFill { .. }
         | Instruction::ArraySpread { .. }
         | Instruction::ArrayPushReference { .. }
         | Instruction::ArraySetReference { .. }

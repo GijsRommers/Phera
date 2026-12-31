@@ -308,7 +308,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// `NewArray`, and an `ArraySet` or `ArrayPush` on its own.
+    /// `NewArray`, `ArrayFill`, and an `ArraySet` or `ArrayPush` on its own.
     #[inline(never)]
     pub(super) fn build_array<const GUARDED: bool>(
         &mut self,

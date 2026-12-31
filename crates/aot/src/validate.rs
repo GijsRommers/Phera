@@ -414,6 +414,9 @@ fn validate_instruction(inst: Instruction, b: &FnBounds<'_>) -> Result<(), Image
         | Instruction::Unary { dst, src, .. }
         | Instruction::Cast { dst, src, .. }
         | Instruction::ArrayPush { array: dst, src }
+        | Instruction::ArrayFill {
+            array: dst, src, ..
+        }
         | Instruction::ArraySpread { array: dst, src }
         | Instruction::ArrayPushReference { array: dst, src }
         | Instruction::Include { dst, path: src, .. }

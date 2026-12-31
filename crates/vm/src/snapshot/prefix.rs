@@ -629,6 +629,7 @@ impl Vm {
             | I::IterEnd { .. }
             | I::NewArray { .. }
             | I::ArraySet { .. }
+            | I::ArrayFill { .. }
             | I::ArrayPush { .. }
             | I::ArrayKeyExists { .. }
             | I::InLiteralArray { .. }

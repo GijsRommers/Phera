@@ -2036,6 +2036,7 @@ impl<'a> Machine<'a> {
             }
             Instruction::NewArray { .. }
             | Instruction::ArraySet { .. }
+            | Instruction::ArrayFill { .. }
             | Instruction::ArrayPush { .. } => {
                 self.work = *work;
                 let step = self.build_array::<GUARDED>(instruction, position, facts);
