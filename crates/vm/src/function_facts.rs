@@ -85,6 +85,9 @@ pub(crate) enum FastState {
     /// it does not take, and may well have to every time
     /// (see `CodeTable::rest_from_fast`).
     Resting,
+    /// From inside a loop, also when the VM comes back to the function there:
+    /// native code, which runs only its loops, did so for long the last time.
+    Looping,
     /// Nowhere: Tier 2 cannot run it.
     Disabled,
 }
@@ -376,8 +379,11 @@ impl FunctionFacts {
     #[inline(always)]
     pub(crate) fn resumes_fast(&self, ip: usize) -> bool {
         self.fast_candidate > FastCandidate::Late
-            && (self.fast_state.get() == FastState::Active
-                || ip != 0 && self.fast_candidate.only_native())
+            && match self.fast_state.get() {
+                FastState::Active => true,
+                FastState::Looping => ip != 0,
+                FastState::Resting | FastState::Disabled => false,
+            }
     }
 
     /// Whether the function's file declares `strict_types=1`.

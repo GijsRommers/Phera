@@ -16,6 +16,11 @@ stops after 64 rounds to offer it. A function whose loops turn out to be shorter
 than 24 rounds, or that a package refuses when it is called, is left out for
 longer and longer.
 
+When the VM comes back to a function in the middle, after a step that it does
+outside its loop, it asks for native code only if that ran one of the function's
+loops for long the last time. Otherwise each row of a page like `/fortunes` asks
+again: 8.7% more instructions for that page.
+
 `PHERA_JIT=0` turns off all native code, also that of a package.
 
 ## Why

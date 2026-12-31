@@ -693,9 +693,10 @@ impl<'a> Machine<'a> {
         let mut facts = self.code.facts(frame.function);
         if !hot && facts.resumes_fast(ip) {
             let position = Position { frame, ip };
+            let looping = facts.fast_candidate.only_native();
             let after = match guarded {
-                true => self.try_run_fast_chain::<true>(position, compiled, count, true),
-                false => self.try_run_fast_chain::<false>(position, compiled, count, true),
+                true => self.try_run_fast_chain::<true>(position, compiled, count, looping),
+                false => self.try_run_fast_chain::<false>(position, compiled, count, looping),
             };
             match after {
                 Ok(next) => {
@@ -873,11 +874,13 @@ impl<'a> Machine<'a> {
             }
             let mut facts = self.code.facts(position.frame.function);
             if facts.resumes_fast(ip) {
+                // Tier 2 goes on with the functions that it can run, and
+                // offers their loops to native code itself.
                 match self.try_run_fast_chain::<GUARDED>(
                     Position { ip, ..position },
                     COMPILED,
                     false,
-                    true,
+                    facts.fast_candidate.only_native(),
                 ) {
                     Ok(next) => {
                         position.frame = next.frame;
@@ -1639,6 +1642,8 @@ impl<'a> Machine<'a> {
             let facts = self.code.facts(function);
             if !facts.only_loops_native() {
                 facts.fast_state.set(FastState::Active);
+            } else if long_enough {
+                facts.fast_state.set(FastState::Looping);
             }
         } else if late && !long_enough && self.work != work {
             self.code.rest_from_fast(function, function);
@@ -1833,6 +1838,9 @@ impl<'a> Machine<'a> {
             if candidate == FastCandidate::Native
                 || candidate == FastCandidate::NativeLoop && position.ip == 0
             {
+                if facts.fast_state.get() == FastState::Looping {
+                    facts.fast_state.set(FastState::Resting);
+                }
                 return None;
             }
         }
