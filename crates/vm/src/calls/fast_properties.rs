@@ -1430,6 +1430,13 @@ impl Machine<'_> {
                 }
                 false
             }
+            (PathBase::GlobalNamed { .. }, _) => {
+                let step = self.fetch_global::<GUARDED>(position, destination, path_body, mode);
+                if let Some(step) = step {
+                    return step;
+                }
+                false
+            }
             (_, [PathStep::Index(_) | PathStep::DynamicProperty(_), ..]) => true,
             _ => false,
         };
