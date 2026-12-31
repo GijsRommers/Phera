@@ -348,6 +348,7 @@ fn short_loop_exit_commits_and_can_go_in_again() {
         cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 snapshot: None,
                 code: &code,
@@ -512,6 +513,7 @@ fn loops_and_stable_property_offsets() {
         cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 snapshot: None,
                 code: &code,
@@ -716,6 +718,7 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     assert_eq!(native.invoke(&mut window, 3, &[]), 2 << 32 | 2);
     let mut result = None;
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -879,6 +882,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
         cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 snapshot: Some(Snapshot {
                     array,
@@ -923,6 +927,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     assert_eq!(run(&mut w, 3, 8), ((8 << 32) | 4, Some(usize::MAX)));
     let mut out = [None, None, None];
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -959,6 +964,7 @@ fn tier_two_keeps_long_walks_with_a_short_body() {
         code.push(I::Jump { target: Target(0) });
         let array = PhpArray::from_values((0..elements).map(|_| Value::Int(1)), elements);
         tier_two_walks(&Request {
+            loops: None,
             function: None,
             snapshot: Some(Snapshot {
                 array: &array,
@@ -1051,6 +1057,7 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
     assert!(matches!(w.value(2), Some(Value::Int(1))));
     let mut out = [None, None, None];
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -1220,6 +1227,7 @@ fn projected_method_rebinds_tags_ownership_and_operation() {
     assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
     let mut out = None;
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -1386,6 +1394,7 @@ fn coalesce_publishes_only_the_selected_owner_and_rejects_bad_edges() {
         assert_eq!(native.invoke(&mut window, 3, &slots), 3 << 32 | 3);
         let mut written = None;
         Exit {
+            left: None,
             lookup: None,
             counter: None,
             append: None,
