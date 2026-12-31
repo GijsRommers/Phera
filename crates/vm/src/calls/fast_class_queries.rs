@@ -155,7 +155,8 @@ impl ClassTable {
         })
     }
 
-    /// [`Self::object_class_answer`], `spl_object_id($object)`, and
+    /// [`Self::object_class_answer`], `spl_object_id($object)`,
+    /// `spl_object_hash($object)`, and
     /// `class_uses` / `method_exists` of the name of a class the request
     /// has already loaded: answers that no autoloader, conversion or
     /// diagnostic can change. `None` for anything else.
@@ -167,6 +168,9 @@ impl ClassTable {
         match (function, args) {
             (ClassFunction::ObjectId, [Some(Value::Object(object))]) => {
                 Some(Value::Int(object.id.into()))
+            }
+            (ClassFunction::ObjectHash, [Some(Value::Object(object))]) => {
+                Some(Value::from(object.handle_hash()))
             }
             (_, [Some(Value::Object(_)), ..]) => self.object_class_answer(function, args),
             (
