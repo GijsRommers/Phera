@@ -41,6 +41,10 @@ pub(crate) struct EntryFacts {
     pub(crate) lowercase_name: String,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) imports: Vec<Import>,
+    /// Those of its dependencies that are classes of a snapshot alone, which
+    /// gives their numbers back when it goes: the entry is for the requests
+    /// that have these very classes.
+    pub(crate) held: Box<[Rc<Class>]>,
 }
 
 #[derive(Default)]
@@ -197,6 +201,13 @@ impl WorkerClasses {
     pub(crate) fn after(&self, position: u32) -> Option<u32> {
         let inner = self.inner.borrow();
         inner.next.get(position as usize)?.checked_sub(1)
+    }
+
+    /// Whether `position` is that of an entry, which it stays for as long as
+    /// something holds the file that declares the class.
+    pub(crate) fn has_entry(&self, position: u32) -> bool {
+        let inner = self.inner.borrow();
+        matches!(inner.entries.get(position as usize), Some(Some(_)))
     }
 
     /// Names a class one request linked for itself alone (its position is

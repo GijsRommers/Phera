@@ -20,6 +20,7 @@ use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::{Frame, IteratorState, Walked};
 use crate::calls::prepared_call::CallKind;
 use crate::code_table::FunctionIndex;
+use crate::generators::looped::{FirstRun, Landing, first_run};
 use crate::iterator_objects::{IteratorLoop, IteratorMethod, Round, Stage};
 
 impl Machine<'_> {
@@ -88,6 +89,15 @@ impl Machine<'_> {
             Stage::Body => Round::Call(IteratorMethod::Next),
             Stage::Calls(method) => Round::Call(method),
             Stage::Opens => Round::Open,
+            Stage::Runs => {
+                // Its first element is the loop's next step, after the
+                // destructor of the object that nothing else held.
+                let Some(running) = walk.running_generator() else {
+                    return Step::Slow;
+                };
+                *state = running;
+                return Step::Done(position.ip - 1);
+            }
             Stage::Ready => Round::Element,
             Stage::Awaits(method) => {
                 let answer = self.registers.take(base + Reg(iterator.0).index());
@@ -170,10 +180,42 @@ impl Machine<'_> {
                 }
                 None => {
                     walk.stage = Stage::Opens;
-                    Step::Slow
+                    self.open_generator(position, iterator)
                 }
             },
             Round::End => Step::Done(end.index()),
+        }
+    }
+
+    /// `getIterator()` returned something without PHP iterator methods. A
+    /// generator runs to its first `yield` as this instruction's next step.
+    #[inline(never)]
+    fn open_generator(&mut self, position: Position, iterator: IterId) -> Step {
+        let enters = self.resumes_generators();
+        let Some(IteratorState {
+            walked: Walked::Iterator(walk),
+            ..
+        }) = self
+            .stack
+            .current_iterators_present()
+            .and_then(|loops| loops.get_mut(iterator.0))
+        else {
+            return Step::Slow;
+        };
+        let Value::Object(object) = &walk.value else {
+            return Step::Slow;
+        };
+        match first_run(object) {
+            Some(FirstRun::Pending) if enters => {
+                let generator = object.clone();
+                walk.stage = Stage::Runs;
+                self.run_to_first_yield(position.ip - 1, generator, Landing::Start)
+            }
+            Some(FirstRun::Over) => {
+                walk.stage = Stage::Runs;
+                Step::Done(position.ip - 1)
+            }
+            _ => Step::Slow,
         }
     }
 

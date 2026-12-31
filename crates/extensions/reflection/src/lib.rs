@@ -102,6 +102,7 @@ static UNCLONEABLE: phera_extension_api::ClassHooks = phera_extension_api::Class
     clone: Some(NativeClone::Forbidden),
     properties: Some(reflected_properties),
     fork: Some(fork::fork_state),
+    keep: Some(fork::keep_state),
     ..phera_extension_api::ClassHooks::EMPTY
 };
 
@@ -187,6 +188,7 @@ fn bind_value<T: Any>(object: &Object, name: Option<Value>, value: T) -> NativeR
             }
         });
     }
+    object.note_native_write();
     *object
         .native
         .try_borrow_mut()

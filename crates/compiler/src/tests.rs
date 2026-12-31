@@ -104,6 +104,43 @@ fn closures_have_a_golden_listing() {
     );
 }
 
+/// `self::K` in a method is the literal written above it, also as an element
+/// that `in_array()` looks for. Everything that another class, a warning or a
+/// later declaration can change is still read at run time.
+#[test]
+fn own_literal_constants_are_part_of_the_code() {
+    use phera_bytecode::Instruction as I;
+    let source = r#"<?php class C { const K = 'k'; const N = 1 | 2; const L = [1];
+            #[\Deprecated] const OLD = 1;
+            function own($v) { return [self::K, C::N, \in_array($v, [self::K, self::N], true)]; }
+            function general() { return [static::K, self::L, self::OLD, self::LATE]; }
+            function closure() { return function () { return self::K; }; }
+            const LATE = 1; }"#;
+    let natives = crate::NativeFunctions {
+        lookup: &|name| (name == "in_array").then_some(crate::NativeFunction::General),
+        parameters: &|_| Vec::new(),
+        fold_string_call: &|_, _| None,
+        class_constant: &|_, _| None,
+    };
+    let unit = crate::compile_bytes_with_natives(source.as_bytes(), "own.php", &natives)
+        .expect("valid PHP");
+    let fetches = |name: &str| {
+        let body = unit.functions.iter().find(|f| f.name.starts_with(name));
+        let code = &body.unwrap_or_else(|| panic!("{name}")).instructions;
+        let fetch = |i: &&I| {
+            matches!(
+                i,
+                I::FetchNamedClassConstant { .. } | I::FetchClassConstant { .. }
+            )
+        };
+        let search = code.iter().any(|i| matches!(i, I::InLiteralArray { .. }));
+        (code.iter().filter(fetch).count(), search)
+    };
+    assert_eq!(fetches("C::own"), (0, true));
+    assert_eq!(fetches("C::general"), (4, false));
+    assert_eq!(fetches("{closure:"), (1, false));
+}
+
 /// `self::K` / `parent::K` in a method of a named class compile to the named
 /// form with the resolved class, like `C::K`; in a closure, an arrow function,
 /// a trait, or a class without a parent they keep the general register form.
@@ -111,7 +148,7 @@ fn closures_have_a_golden_listing() {
 fn relative_class_constants_in_methods_use_the_named_form() {
     let source = "<?php class P { const K = 1; }
         trait T { const K = 3; function t() { return self::K; } }
-        class C extends P { const K = 2;
+        class C extends P { const K = [2];
             function m() { return self::K + parent::K + static::K; }
             function c() { return function () { return self::K; }; }
             function a() { return fn () => parent::K; } }

@@ -61,6 +61,54 @@ pub(crate) struct LoadedUnit {
     symbol_keys: Arc<[NameKey]>,
     /// The key of each class the file declares, lowercased.
     class_keys: Arc<[NameKey]>,
+    /// What running the file's top-level code does.
+    top_level: TopLevel,
+}
+
+/// What the top-level code of a file does when it runs, once the functions
+/// that PHP declares with the file are there.
+///
+/// ```php
+/// <?php namespace App; final class Post extends Model { }    // One
+/// <?php function title($post) { } function url($post) { }    // Nothing
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TopLevel {
+    /// It returns 1.
+    Nothing,
+    /// It declares one class and returns 1.
+    One(phera_bytecode::ClassId),
+    /// It declares classes and returns 1.
+    Several,
+    /// Anything else.
+    Code,
+}
+
+impl TopLevel {
+    fn of(main: &Function) -> Self {
+        let [
+            declarations @ ..,
+            Instruction::LoadInt { dst, value: 1 },
+            Instruction::Return { src },
+        ] = &main.instructions[..]
+        else {
+            return Self::Code;
+        };
+        if dst != src || !main.locals.is_empty() {
+            return Self::Code;
+        }
+        match declarations {
+            [] => Self::Nothing,
+            [Instruction::DeclareClass { class }] => Self::One(*class),
+            several => {
+                let classes = |op: &Instruction| matches!(op, Instruction::DeclareClass { .. });
+                match several.iter().all(classes) {
+                    true => Self::Several,
+                    false => Self::Code,
+                }
+            }
+        }
+    }
 }
 
 /// How many written site cells a request remembers. A property read that
@@ -972,6 +1020,7 @@ impl CodeTable {
             prop_keys: parts.prop_keys.clone(),
             symbol_keys: parts.symbol_keys.clone(),
             class_keys: parts.class_keys.clone(),
+            top_level: parts.top_level,
         });
         if self.native_registry.is_some() {
             self.bind_unit_compiled_bodies(unit, first);
@@ -1062,6 +1111,11 @@ impl CodeTable {
         name: phera_bytecode::NameId,
     ) -> phera_bytecode::PropKey {
         self.loaded(function).prop_keys[name.index()]
+    }
+
+    /// What the top-level code of `function`'s file does.
+    pub(crate) fn top_level(&self, function: FunctionIndex) -> TopLevel {
+        self.loaded(function).top_level
     }
 
     /// The number of function `local` of the file whose top-level code is `first`.
@@ -1752,6 +1806,7 @@ pub(crate) struct LoadParts {
     prop_keys: Arc<[phera_bytecode::PropKey]>,
     symbol_keys: Arc<[NameKey]>,
     class_keys: Arc<[NameKey]>,
+    top_level: TopLevel,
 }
 
 type Lowered = (Arc<crate::fast_tier::FastFunction>, Vec<FunctionIndex>);
@@ -1859,6 +1914,7 @@ impl LoadParts {
             prop_keys,
             symbol_keys,
             class_keys,
+            top_level: TopLevel::of(&unit.main),
         }
     }
 }
@@ -1879,6 +1935,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                     prop_keys: loaded.prop_keys.clone(),
                     symbol_keys: loaded.symbol_keys.clone(),
                     class_keys: loaded.class_keys.clone(),
+                    top_level: loaded.top_level,
                 })
                 .collect(),
             functions: self.functions.clone(),

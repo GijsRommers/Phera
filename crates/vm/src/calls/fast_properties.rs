@@ -41,6 +41,7 @@ use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::fast_values::string_offset_element;
 use crate::flat_paths::PathView;
 use crate::function_facts::FunctionFacts;
 use crate::magic_properties::PropertyHook;
@@ -379,6 +380,11 @@ impl Machine<'_> {
                     None => return None,
                 },
                 Value::Null if quiet => return Some(Value::Null),
+                // `ord($this->text[$at])`
+                Value::InternedStr(_) | Value::String(_) if at + 1 == steps.len() => {
+                    let key = self.registers.value_at(base + register.index())?;
+                    return string_offset_element(current.as_str_bytes()?, key, quiet);
+                }
                 _ => return None,
             }
         }
@@ -1408,6 +1414,13 @@ impl Machine<'_> {
             (PathBase::NamedStaticProperty { .. }, _) => {
                 let read = (destination, path, mode);
                 let step = self.fetch_static_property::<GUARDED>(&position, read);
+                if let Some(step) = step {
+                    return step;
+                }
+                false
+            }
+            (PathBase::GlobalNamed { .. }, _) => {
+                let step = self.fetch_global::<GUARDED>(position, destination, path_body, mode);
                 if let Some(step) = step {
                     return step;
                 }
