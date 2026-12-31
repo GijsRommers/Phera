@@ -6,6 +6,7 @@ use phera_bytecode::{ClassId, ClassKind, CompiledUnit, Visibility};
 use phera_extension_api::NativeError;
 
 use super::{Class, Method, MethodBody};
+use crate::autoload::{ClassMiss, PendingClass, PendingPublication};
 use crate::{Vm, code_table::FunctionIndex};
 
 impl Vm {
@@ -32,7 +33,7 @@ impl Vm {
                     continue;
                 }
                 if let Err(error) = self.link_new_class(unit, unit_first, index) {
-                    if crate::autoload::ClassMiss::is(&error) {
+                    if ClassMiss::is(&error) {
                         continue;
                     }
                     return Err(error);
@@ -59,7 +60,11 @@ impl Vm {
         let Reuse::Entry(entry) = self.reusable_entry(unit, unit_first, index) else {
             return false;
         };
-        self.declare_linked(&entry, unit, unit_first, index);
+        if !entry.awaits.is_empty() {
+            return false;
+        }
+        self.renew_functions(&entry, unit, unit_first, index);
+        self.classes.declare_entry(entry.class.clone());
         true
     }
 
@@ -93,7 +98,7 @@ impl Vm {
             ));
         }
         self.link_new_class(&unit, unit_first, index)
-            .map_err(|error| crate::autoload::ClassMiss::during_declaration(error, &unit, index))
+            .map_err(|error| ClassMiss::during_declaration(error, &unit, index))
     }
 
     /// The caller has checked that the declaration's name is available.
@@ -105,8 +110,18 @@ impl Vm {
     ) -> Result<(), NativeError> {
         match self.reusable_entry(unit, unit_first, index) {
             Reuse::Entry(entry) => {
-                self.declare_linked(&entry, unit, unit_first, index);
-                return Ok(());
+                self.renew_functions(&entry, unit, unit_first, index);
+                if entry.awaits.is_empty() {
+                    self.classes.declare_entry(entry.class.clone());
+                    return Ok(());
+                }
+                return Err(ClassMiss::method_signatures(PendingClass {
+                    class: entry.class.clone(),
+                    unit: unit.clone(),
+                    methods: entry.awaits.clone(),
+                    requested: Default::default(),
+                    publication: PendingPublication::RetryLink.into(),
+                }));
             }
             Reuse::Missing(error) => {
                 return Err(super::declaration_errors::link_failure(unit, index, error));
@@ -119,17 +134,25 @@ impl Vm {
         let linked = self.link_class_body(unit, unit_first, index);
         let (dependencies, position) = self.classes.end_link();
         let imports = self.code.end_imports();
-        if let Err(mut error) = linked {
-            if dependencies.is_none() || self.diagnostic_reporter.raised != raised {
-                crate::autoload::ClassMiss::keep_pending_shape(&mut error);
-            }
-            if let Some(position) = position {
-                self.classes.lease_position(position);
-            }
-            return Err(super::declaration_errors::link_failure(unit, index, error));
-        }
         let declaration = &unit.classes[index.index()];
-        let key = declaration.name.to_ascii_lowercase();
+        let (class, awaits, failure) = match linked {
+            Ok(()) => (
+                position.and_then(|position| self.classes.at_position(position)),
+                Rc::default(),
+                None,
+            ),
+            Err(mut error) => {
+                if dependencies.is_none() || self.diagnostic_reporter.raised != raised {
+                    ClassMiss::keep_pending_shape(&mut error);
+                }
+                let (class, awaits) = ClassMiss::pending(&error)
+                    .filter(|waiting| !waiting.methods.is_empty())
+                    .map(|waiting| (waiting.class.clone(), waiting.methods.clone()))
+                    .unzip();
+                let failure = super::declaration_errors::link_failure(unit, index, error);
+                (class, awaits.unwrap_or_default(), Some(failure))
+            }
+        };
         // A class whose linking raised a diagnostic is linked by each request
         // that declares it, so that each sees the diagnostic (and runs its
         // handler); an anonymous class is the request's. An enum is shared
@@ -144,7 +167,7 @@ impl Vm {
         if shared
             && let Some(dependencies) = dependencies
             && let Some(position) = position
-            && let Some(class) = self.classes.at_position(position)
+            && let Some(class) = class
             && let Some(held) = self.classes.outside_worker(&class, &dependencies)
         {
             for (number, _, _) in &imports {
@@ -156,17 +179,21 @@ impl Vm {
                 position,
                 super::worker_classes::EntryFacts {
                     class,
-                    lowercase_name: key,
+                    lowercase_name: declaration.name.to_ascii_lowercase(),
                     dependencies,
                     imports,
                     held,
+                    awaits,
                 },
             );
         } else if let Some(position) = position {
             self.classes.lease_position(position);
-            self.classes.own_name(&key, position);
+            if failure.is_none() {
+                let key = declaration.name.to_ascii_lowercase();
+                self.classes.own_name(&key, position);
+            }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// A class another request of the worker linked from this declaration,
@@ -192,20 +219,30 @@ impl Vm {
             .classes
             .worker()
             .find_entry(unit, index.index() as u32, |entry| {
+                let mut waits = false;
                 for (key, number) in &entry.dependencies {
                     let now = self.classes.resolve_number(*key);
                     if now == *number {
                         continue;
                     }
-                    if now.is_none() && number.is_some() && missing.get().is_none() {
-                        missing.set(self.inherited_dependency(unit, unit_first, declaration, *key));
+                    if now.is_some() || missing.get().is_some() {
+                        return false;
                     }
-                    return false;
+                    let inherited = self.inherited_dependency(unit, unit_first, declaration, *key);
+                    if inherited.is_some() {
+                        missing.set(inherited);
+                        return false;
+                    }
+                    // Only a signature names it: linking goes on, and can
+                    // still miss a trait.
+                    waits = true;
                 }
-                entry.held.iter().all(|held| {
-                    let now = self.classes.by_number(held.index.number());
-                    now.is_some_and(|now| Rc::ptr_eq(now, held))
-                }) && !self.inherits_from_pending_type(&entry.dependencies)
+                !waits
+                    && entry.held.iter().all(|held| {
+                        let now = self.classes.by_number(held.index.number());
+                        now.is_some_and(|now| Rc::ptr_eq(now, held))
+                    })
+                    && !self.inherits_from_pending_type(&entry.dependencies)
             });
         match (found, missing.take()) {
             (Some(entry), _) => Reuse::Entry(entry),
@@ -214,17 +251,17 @@ impl Vm {
         }
     }
 
-    /// Declares a class another request linked: what linking records in the
-    /// request (its methods' class scope, its composed trait methods) is
-    /// written again, and the class is declared under its name.
-    fn declare_linked(
+    /// Writes what linking records in the request again, for a class that
+    /// another request linked: its methods' class scope and its composed
+    /// trait methods.
+    fn renew_functions(
         &mut self,
         entry: &super::worker_classes::EntryFacts,
         unit: &Arc<CompiledUnit>,
         unit_first: FunctionIndex,
         index: ClassId,
     ) {
-        let class = entry.class.clone();
+        let class = &entry.class;
         let declaration = &unit.classes[index.index()];
         for method in &declaration.methods {
             let function = self.code.declared(unit_first, method.function.index());
@@ -241,7 +278,6 @@ impl Vm {
         for import in &entry.imports {
             self.code.write_import(import, class.index);
         }
-        self.classes.declare_entry(class);
     }
 
     /// Structural declaration failures are fatal; missing dependencies remain catchable Errors.
@@ -671,21 +707,19 @@ impl Vm {
                 .any(|dependency| self.is_pending_class(dependency.index))
         {
             pending.sort_by_key(|(order, _)| *order);
-            return Err(crate::autoload::ClassMiss::method_signatures(
-                crate::autoload::PendingClass {
-                    class,
-                    unit: unit.clone(),
-                    methods: pending.into_iter().map(|(_, miss)| miss).collect(),
-                    requested: Default::default(),
-                    publication: std::cell::Cell::new(
-                        if unit.metadata.is_some() && declaration.kind != ClassKind::Anonymous {
-                            crate::autoload::PendingPublication::RetryLink
-                        } else {
-                            crate::autoload::PendingPublication::KeepShape
-                        },
-                    ),
-                },
-            ));
+            return Err(ClassMiss::method_signatures(PendingClass {
+                class,
+                unit: unit.clone(),
+                methods: pending.into_iter().map(|(_, miss)| miss).collect(),
+                requested: Default::default(),
+                publication: std::cell::Cell::new(
+                    if unit.metadata.is_some() && declaration.kind != ClassKind::Anonymous {
+                        PendingPublication::RetryLink
+                    } else {
+                        PendingPublication::KeepShape
+                    },
+                ),
+            }));
         }
         self.classes.insert(class);
         Ok(())

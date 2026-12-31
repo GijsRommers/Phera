@@ -25,6 +25,7 @@ use std::sync::{Arc, Weak};
 use phera_value::names::{NameHash, NameTable};
 
 use super::Class;
+use crate::autoload::MethodVariance;
 
 /// A class name looked up while an entry was linked, by its key, and what
 /// it was then: the class's number, or `None` when no class had the name.
@@ -45,6 +46,15 @@ pub(crate) struct EntryFacts {
     /// gives their numbers back when it goes: the entry is for the requests
     /// that have these very classes.
     pub(crate) held: Box<[Rc<Class>]>,
+    /// The method checks that waited for a class, when the entry is not a
+    /// finished class. A request that declares it with the same classes
+    /// missing loads them first, as the linking request did:
+    ///
+    /// ```php
+    /// // Driver is not loaded yet when Connection is declared
+    /// class Connection extends Base { function driver(): Driver {} }
+    /// ```
+    pub(crate) awaits: Rc<[MethodVariance]>,
 }
 
 #[derive(Default)]
