@@ -183,6 +183,37 @@ impl Vm {
             .filter(|_| !internal)
     }
 
+    /// The frame below `depth`, without one of a call that is only
+    /// announced ([`FrameView::is_announced`]).
+    fn frame_below(&self, depth: usize) -> Option<FrameView<'_>> {
+        let below = depth.checked_sub(1)?;
+        let frame = self.frame_at(below)?;
+        if frame.is_announced() {
+            return self.frame_at(below.checked_sub(1)?);
+        }
+        Some(frame)
+    }
+
+    /// Where the call that the frame at `depth` announces is made from, if
+    /// that is PHP code. `callbacks` built-ins wait at this depth or below.
+    fn add_announced_location(&self, entry: &mut Fields, depth: usize, callbacks: usize) {
+        let callback = callbacks
+            .checked_sub(1)
+            .and_then(|index| self.native_callback_sites.get(index))
+            .filter(|site| site.boundary == depth);
+        let internal = callback.is_some()
+            || self.request_end.shutting_down && depth == 1
+            || self.frame_at(depth).is_some_and(|frame| {
+                let invoked = frame.extras.invoked.as_deref();
+                has_native_caller(&frame) || invoked.is_some_and(|it| it.bound)
+            });
+        if let Some((file, line)) = callback.and_then(|site| site.native.child_location()) {
+            add_source_location(entry, file, line);
+        } else if let Some(caller) = self.frame_below(depth).filter(|_| !internal) {
+            add_location(entry, caller);
+        }
+    }
+
     fn trace_frames<const GENERATORS: bool>(
         &mut self,
         mut trace: PhpArray,
@@ -237,6 +268,10 @@ impl Vm {
                 .clone()
                 .filter(|_| !callee.function().is_generator);
             let internal = warning || callback.is_some() || suspended_native || from_shutdown;
+            let announced = callee.is_announced();
+            // The error handler for `#[Deprecated]` runs where the call is
+            // going to be made from.
+            let announces = caller.is_some_and(|caller| caller.is_announced());
             let include_parent =
                 depth > 1 && caller.is_some_and(|caller| caller.function_id().is_none());
             let mut entry = Fields::default();
@@ -245,10 +280,14 @@ impl Vm {
             let called = invoked.as_ref().is_some_and(|it| it.bound);
             if let Some((file, line)) = callback.and_then(|site| site.native.child_location()) {
                 add_source_location(&mut entry, file, line);
+            } else if announces && !internal {
+                self.add_announced_location(&mut entry, depth - 1, callbacks);
             } else if let Some(caller) = caller.filter(|_| !internal && !called) {
                 add_location(&mut entry, caller);
             }
-            if function {
+            if announced {
+                // No entry of its own.
+            } else if function {
                 let sensitive = add_function(&mut entry, callee, objects);
                 if arguments {
                     let arguments = self.trace_arguments(depth, sensitive);
@@ -273,7 +312,7 @@ impl Vm {
             } else {
                 None
             };
-            let looped = if GENERATORS {
+            let looped = if GENERATORS && !announced {
                 self.call_stack.looped_site(depth)
             } else {
                 None
@@ -287,7 +326,9 @@ impl Vm {
             } else {
                 looped.as_ref()
             };
-            if let Some(site) = site {
+            if announced {
+                // What called it, a built-in perhaps, does have an entry.
+            } else if let Some(site) = site {
                 let caller = depth
                     .checked_sub(1)
                     .and_then(|index| self.frame_at(index))
@@ -419,9 +460,7 @@ impl Vm {
             let caller = if nested {
                 None
             } else {
-                boundary
-                    .checked_sub(1)
-                    .and_then(|parent| self.frame_at(parent))
+                self.frame_below(boundary)
             };
             if let Some(name) = site.native.name() {
                 let location = caller.map(|caller| (caller.unit().file.as_str(), caller.line()));

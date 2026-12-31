@@ -47,6 +47,18 @@ impl<'a> FrameView<'a> {
         self.frame.ip()
     }
 
+    /// Whether the function has only reported its `#[Deprecated]` or
+    /// `#[NoDiscard]` yet. PHP does that before the call, so to a trace
+    /// this frame does not exist while the error handler runs.
+    pub(crate) fn is_announced(&self) -> bool {
+        self.ip() == 1
+            && self.function_id().is_some()
+            && matches!(
+                self.function().instructions.first(),
+                Some(phera_bytecode::Instruction::AttributeDiagnostics)
+            )
+    }
+
     pub(crate) fn function(&self) -> &'a Function {
         self.code.function(self.frame.function)
     }
