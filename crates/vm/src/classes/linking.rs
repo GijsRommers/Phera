@@ -44,6 +44,25 @@ impl Vm {
         Ok(())
     }
 
+    /// Declares class `index` of `unit` if its name is free and another
+    /// request linked the same class. `false` has done nothing.
+    pub(crate) fn declare_known_class(
+        &mut self,
+        unit: &Arc<CompiledUnit>,
+        unit_first: FunctionIndex,
+        index: ClassId,
+    ) -> bool {
+        let key = self.code.unit_class_key(unit_first, index);
+        if self.classes.by_key(key).is_some() {
+            return false;
+        }
+        let Reuse::Entry(entry) = self.reusable_entry(unit, unit_first, index) else {
+            return false;
+        };
+        self.declare_linked(&entry, unit, unit_first, index);
+        true
+    }
+
     /// Runtime declarations are not idempotent; only the exact prelinked instruction is skipped.
     pub(crate) fn declare_class(&mut self, index: ClassId) -> Result<(), NativeError> {
         let frame = self
