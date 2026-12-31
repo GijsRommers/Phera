@@ -39,6 +39,7 @@ use site::{Resolved, Site};
 use static_file::Conditions;
 
 pub(crate) fn serve(options: ServeOptions, embedded: crate::Embedded<'_>) -> ExitCode {
+    phera_jit::disable_by_default();
     let image = if options.dev {
         if let Some(image_path) = &options.image {
             eprintln!(
