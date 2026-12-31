@@ -664,6 +664,25 @@ impl ClassTable {
         object
     }
 
+    /// The ids of the next new objects ([`phera_value::ObjectIds::upcoming`]).
+    pub(crate) fn next_ids(&self, ids: &mut [u64]) -> bool {
+        self.recycled.is_empty() && self.ids.upcoming(ids)
+    }
+
+    /// An object that native code has made, with an id that is taken for it.
+    /// Its class has no destructor.
+    pub(crate) fn materialize(
+        &mut self,
+        class: Rc<dyn phera_value::ClassHandle>,
+        id: u32,
+        properties: phera_value::Properties,
+    ) -> Shared<Object> {
+        let object = Shared::new(Object::with_taken_id((&self.ids, id), class, properties));
+        self.track(&object);
+        self.count_allocation();
+        object
+    }
+
     /// A new object of a class without properties or a destructor (`Closure`)
     /// whose native state is `native`.
     pub(crate) fn allocate_with_native(

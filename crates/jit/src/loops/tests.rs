@@ -27,7 +27,7 @@ impl Host for Vm {
     fn object(&self, _: Source) -> Option<&Shared<Object>> {
         None
     }
-    fn target(&self, caller: Caller<'_>, ip: usize, _: Option<&Object>) -> Option<Reached> {
+    fn target(&self, caller: Caller<'_>, ip: usize, _: Option<ClassOf<'_>>) -> Option<Reached> {
         let I::CallDirect { function, .. } =
             self.functions[caller.function as usize].instructions[ip]
         else {
@@ -48,7 +48,16 @@ impl Host for Vm {
     fn parameter(&self, _: u32, index: usize) -> Option<TypeMask> {
         (index == 0).then_some(TypeMask::MIXED)
     }
-    fn property(&self, _: u32, _: PathId, _: &Object) -> Option<Property> {
+    fn made_by(&self, _: Caller<'_>, _: usize) -> Option<New<'_>> {
+        None
+    }
+    fn next_ids(&self, _: &mut [u64]) -> bool {
+        false
+    }
+    fn takes(&self, _: u32, _: Option<usize>, _: ClassOf<'_>, _: Option<ClassOf<'_>>) -> bool {
+        false
+    }
+    fn property(&self, _: u32, _: PathId, _: ClassOf<'_>) -> Option<Property> {
         None
     }
 }
@@ -131,7 +140,7 @@ fn vm(sum: Value, n: i64) -> Vm {
 }
 
 fn store(vm: &mut Vm, left: Left) {
-    assert!(left.properties.is_empty());
+    assert!(left.properties.is_empty() && left.made.is_none());
     for (register, value) in left.registers {
         vm.registers[register.index()] = value;
     }
@@ -231,5 +240,8 @@ fn callees_stay_alive() {
     assert_eq!(left.ip, 7);
     let address = vm.functions[1].instructions.as_ptr();
     drop(vm);
-    assert_eq!(found.calls[0].code.as_ptr(), address);
+    let Proof::Call { code, .. } = &found.proofs[0] else {
+        panic!("the first thing to prove is the first call");
+    };
+    assert_eq!(code.as_ptr(), address);
 }

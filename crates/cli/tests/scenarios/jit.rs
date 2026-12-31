@@ -154,13 +154,19 @@ function ticks(object $c, int $n): int {
     for ($i = 0; $i < $n; $i++) { $sum += $c->tick(2); }
     return $sum;
 }
+function makes(int $n): string {
+    $sum = 0;
+    for ($i = 0; $i < $n; $i++) { $p = new Point($i); $sum += $p->total(); }
+    return $sum . json_encode($p) . '#' . spl_object_id($p);
+}
 if (function_exists('Phera\\snapshot')) Phera\snapshot();
 $file = $_GET['file'] ?? getenv('FILE');
 require __DIR__ . '/late.php';
 require __DIR__ . "/$file.php";
 require __DIR__ . '/child.php';
 $c = new Child;
-echo total($c, 3000), '/', $c->get(), '/', late($c, 3000), '/', ticks($c, 6000), '/', $c->own, '/', json_encode($c);
+$gone = 0;
+echo total($c, 3000), '/', $c->get(), '/', late($c, 3000), '/', ticks($c, 6000), '/', makes(3000), '/', $c->own, '/', $gone, '/', json_encode($c);
 "#;
     const LATE: &str = r#"<?php
 function step(int $v): int { return ($v * 3 + 1) % 4001; }
@@ -187,6 +193,11 @@ class Counter {
     public function add(int $by): int { $this->value = ($this->value + $by) % 1009; return $this->value; }
     public function get(): int { return $this->value; }
 }
+class Point {
+    public int $n = 1;
+    public function __construct(public int $x) { $this->n += $x & 1; }
+    public function total(): int { return $this->x * $this->n; }
+}
 "#;
     const TWO: &str = r#"<?php
 class Counter {
@@ -200,6 +211,13 @@ class Counter {
         return $this->value = ($this->value * 3 + $by) % 2003;
     }
 }
+class Point {
+    public ?int $z = null;
+    public int $x = 0;
+    protected int $n = 2;
+    public function __construct(int $x) { $this->x = $x + 1; }
+    public function total(): int { return $this->x + $this->n; }
+}
 "#;
     let edited = ONE
         .replace(
@@ -209,6 +227,11 @@ class Counter {
         .replace(
             "protected int $value = 0;",
             "public int $first = 9; protected int $value = 0;",
+        )
+        .replace("public int $n = 1;", "public int $n = 3;")
+        .replace(
+            "public function total()",
+            "public function __destruct() { $GLOBALS['gone']++; }\n    public function total()",
         );
     let trace = tempfile::NamedTempFile::new().unwrap();
     let served = Served::start_with_env(
@@ -255,7 +278,7 @@ class Counter {
     assert_ne!(one, two);
     for (file, answer) in [("one", &one), ("two", &two), ("one", &one)] {
         let made = native("compile", "total") + native("compile", "late");
-        let ran = ["total", "late", "ticks"].map(|name| (name, native("exit", name)));
+        let ran = ["total", "late", "ticks", "makes"].map(|name| (name, native("exit", name)));
         ask(file, answer, 12);
         assert!(
             native("compile", "total") + native("compile", "late") > made,
