@@ -80,9 +80,7 @@ impl Machine<'_> {
     pub(super) fn this_argument(&self, position: Position, path: PathId) -> Option<&Option<Value>> {
         let path = self
             .code
-            .function_of(self.code.facts(position.frame.function))
-            .paths
-            .get(path.index())?;
+            .path(self.code.facts(position.frame.function), path)?;
         if !matches!(path.base, PathBase::This { .. })
             || !path.steps.is_empty()
             || position.frame.kind() == super::prepared_call::CallKind::Function
@@ -116,7 +114,7 @@ impl Machine<'_> {
                 .cloned()
                 .map(Value::Object),
             (PathBase::NamedStaticProperty { .. }, _) => self.static_value(position, body)?,
-            (PathBase::GlobalNamed { .. }, _) => self.global_value(position, body),
+            (PathBase::GlobalNamed { .. }, _) => self.global_value(position, body.into()),
             _ => None,
         }
     }

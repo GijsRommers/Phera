@@ -95,7 +95,6 @@ impl Vm {
             callback_sites: &mut self.native_callback_sites,
             unset_typed_properties: &self.unset_typed_properties,
             echo: None,
-            prop_sites: None,
             pending_error: None,
             generator_releases: None,
             natives: Natives {

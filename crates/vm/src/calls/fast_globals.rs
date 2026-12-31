@@ -19,11 +19,12 @@
 //! - a level that is not an array, and a key that PHP converts;
 //! - every write, and `$GLOBALS` as a whole.
 
-use phera_bytecode::{FetchMode, Path, PathBase, Reg};
+use phera_bytecode::{FetchMode, PathBase, Reg};
 use phera_value::Value;
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::path_reads::global_read_step;
+use crate::flat_paths::PathView;
 
 impl<'a> Machine<'a> {
     /// `Fetch` in `mode` of a path that starts at a global. `None` has done
@@ -33,7 +34,7 @@ impl<'a> Machine<'a> {
         &mut self,
         position: Position,
         destination: Reg,
-        body: &Path,
+        body: PathView<'_>,
         mode: FetchMode,
     ) -> Option<Step> {
         let global = self.table_global(position, body)?;
@@ -47,7 +48,7 @@ impl<'a> Machine<'a> {
         };
         global_read_step::<GUARDED, _>(
             root,
-            &body.steps,
+            body.steps,
             (destination, mode),
             self.code.instructions(position.frame.function),
             self.registers.frame_mut(position.frame.base()),
@@ -59,18 +60,18 @@ impl<'a> Machine<'a> {
     /// The value of a path that starts at a global, for a callee that takes
     /// a value.
     #[inline(never)]
-    pub(super) fn global_value(&self, position: Position, body: &Path) -> Option<Value> {
+    pub(super) fn global_value(&self, position: Position, body: PathView<'_>) -> Option<Value> {
         let global = self.table_global(position, body)?;
         let root = global.try_deref().ok()?;
         if body.steps.is_empty() {
             return (!root.is_reference()).then(|| root.clone());
         }
-        self.walk_array_indices(position, &root, &body.steps, false)
+        self.walk_array_indices(position, &root, body.steps, false)
     }
 
     /// What the table of globals holds for the global that `body` starts at.
     #[inline]
-    fn table_global(&self, position: Position, body: &Path) -> Option<&'a Value> {
+    fn table_global(&self, position: Position, body: PathView<'_>) -> Option<&'a Value> {
         let PathBase::GlobalNamed { name, .. } = body.base else {
             return None;
         };

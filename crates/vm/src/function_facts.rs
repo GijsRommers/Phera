@@ -235,6 +235,9 @@ pub(crate) struct FunctionFacts {
     /// Where the function's method sites start among its file's
     /// ([`crate::unit_caches::UnitCache::method_sites`]).
     pub(crate) first_site: u32,
+    /// Where the function's paths and their property sites start among its
+    /// file's ([`crate::flat_paths`]).
+    pub(crate) first_path: u32,
     /// The declared return type's built-in types, when there is a return type.
     pub(crate) return_mask: Option<TypeMask>,
     pub(crate) shape: FunctionShape,
@@ -643,6 +646,7 @@ impl FunctionFacts {
             typed: signature.typed as u32,
             special: signature.special as u32,
             first_site: 0,
+            first_path: 0,
             return_mask: signature.return_mask,
             shape: signature.shape,
             call_flags: std::cell::Cell::new(call_flags),
