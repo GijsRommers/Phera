@@ -761,6 +761,7 @@ impl Runtime {
             vm.track_prefix(
                 std::mem::take(self.new_web_vm(worker).state_mut()),
                 script.to_owned(),
+                http::is_request_key,
             );
         }
         vm.set_local_loader(code);

@@ -8,8 +8,8 @@ use std::cmp::Ordering;
 use phera_extension_api::Flag;
 use phera_extension_api::value::{DistinctEntries, KeyRef, is_numeric};
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult, Param,
-    ParamType, PhpArray, Registry, Value, args, finish_now,
+    ArrayKey, Context, DependsOn, FunctionEntry, InPlace, LocalFuture, NativeEnv, NativeResult,
+    Param, ParamType, PhpArray, Registry, Value, args, finish_now,
 };
 
 use super::ordering::SortFlags;
@@ -275,7 +275,8 @@ const ARRAY_UNIQUE: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("flags", ParamType::Int).optional(),
     ],
     array_unique,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 /// `array_unique` of an array that holds no object runs synchronously:
 /// only an object's `__toString` or comparison can run PHP.

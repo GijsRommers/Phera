@@ -1,7 +1,8 @@
 //! Splitting strings: `explode(",", "a,b")` is `["a", "b"]`.
 
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    DependsOn, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    Value, args,
 };
 
 use super::{buffer, filled, find, join};
@@ -32,7 +33,8 @@ const EXPLODE: FunctionEntry = FunctionEntry::lean(
         Param::new("limit", ParamType::Int).optional(),
     ],
     explode,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn explode(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let separator = args::bytes(arguments, 0);
@@ -104,7 +106,8 @@ const STR_REPEAT: FunctionEntry = FunctionEntry::lean(
         Param::new("times", ParamType::Int),
     ],
     str_repeat,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn str_repeat(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);

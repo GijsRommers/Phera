@@ -11,6 +11,26 @@ use phera_extension_api::{NativeError, ini::IniDefinition};
 use super::{Vm, boolean, integer, parse_quantity};
 
 impl Vm {
+    /// Whether setting this changes only fields of the VM that a fork copies
+    /// (see `crate::snapshot`): not the ones below that act on a timer, the
+    /// memory limit, the output, the thread's stack or how files are checked,
+    /// nor one that an extension keeps in its own state. A name that is no
+    /// setting changes nothing.
+    pub(crate) fn ini_stays_in_vm(&self, name: &[u8]) -> bool {
+        self.registry.ini_entry(name).is_none_or(|(_, entry)| {
+            self.registry.ini_hook(entry.name).is_none()
+                && !entry.name.starts_with("opcache.")
+                && !matches!(
+                    entry.name,
+                    "max_execution_time"
+                        | "memory_limit"
+                        | "implicit_flush"
+                        | "zend.max_allowed_stack_size"
+                        | "zend.reserved_stack_size"
+                )
+        })
+    }
+
     pub(super) fn ini_apply(
         &mut self,
         function: &str,

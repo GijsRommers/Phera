@@ -16,8 +16,8 @@ use std::borrow::Cow;
 
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry, StrRef, Value,
-    args,
+    DependsOn, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, Registry,
+    StrRef, Value, args,
 };
 
 use crate::codec::{BAD, decode};
@@ -26,8 +26,12 @@ use crate::text;
 use crate::unicode::{self, Case};
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::lean("mb_strpos", POSITION, mb_strpos));
-    registry.function(FunctionEntry::lean("mb_strrpos", POSITION, mb_strrpos));
+    registry.function(
+        FunctionEntry::lean("mb_strpos", POSITION, mb_strpos).depends_on(DependsOn::Worker),
+    );
+    registry.function(
+        FunctionEntry::lean("mb_strrpos", POSITION, mb_strrpos).depends_on(DependsOn::Worker),
+    );
     registry.function(FunctionEntry::lean("mb_stripos", POSITION, mb_stripos));
     registry.function(FunctionEntry::lean("mb_strripos", POSITION, mb_strripos));
     registry.function(FunctionEntry::lean("mb_strstr", PORTION, mb_strstr));

@@ -185,6 +185,9 @@ pub struct MethodEntry {
     /// that may still start over after calling it (a native direct form)
     /// can call it: `DateTime::format`, unlike `SplQueue::push`.
     pub direct_reads_only: bool,
+    /// What decides its answer, as for a function. Its own object counts as
+    /// an argument.
+    pub depends_on: crate::DependsOn,
     pub visibility: Visibility,
     pub is_static: bool,
     pub uses_instance_receiver: bool,
@@ -219,6 +222,7 @@ impl MethodEntry {
             direct: None,
             quiet: None,
             direct_reads_only: false,
+            depends_on: crate::DependsOn::Unknown,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -245,6 +249,7 @@ impl MethodEntry {
             direct: None,
             quiet: None,
             direct_reads_only: false,
+            depends_on: crate::DependsOn::Unknown,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -268,6 +273,7 @@ impl MethodEntry {
             direct: None,
             quiet: None,
             direct_reads_only: false,
+            depends_on: crate::DependsOn::Unknown,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
@@ -288,12 +294,19 @@ impl MethodEntry {
             direct: None,
             quiet: None,
             direct_reads_only: false,
+            depends_on: crate::DependsOn::Unknown,
             visibility: Visibility::Public,
             is_static: false,
             uses_instance_receiver: false,
             is_final: false,
             return_type: None,
         }
+    }
+
+    /// Declares what the method's answer depends on.
+    pub const fn depends_on(mut self, depends_on: crate::DependsOn) -> Self {
+        self.depends_on = depends_on;
+        self
     }
 
     pub const fn tentative_return(mut self, ty: &'static str) -> Self {

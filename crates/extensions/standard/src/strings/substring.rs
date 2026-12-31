@@ -128,7 +128,8 @@ const STRRCHR: FunctionEntry = FunctionEntry::lean(
         Param::new("before_needle", ParamType::Bool).optional(),
     ],
     strrchr,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn strrchr(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let haystack = args::bytes(arguments, 0);

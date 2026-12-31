@@ -164,6 +164,9 @@ impl Vm {
                 }
             }
             Ok(CallEntry::Native) => {
+                if self.tracking_prefix() {
+                    self.observe_native_callback();
+                }
                 let previous = std::mem::replace(&mut self.argument_origin, origin);
                 // A synchronous native function finishes without a future.
                 let result = self.finish_native_window().await;

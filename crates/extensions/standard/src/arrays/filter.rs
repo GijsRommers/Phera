@@ -2,8 +2,8 @@
 
 use phera_extension_api::value::{DistinctEntries, Shared, cast_to_bool, to_bool};
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray, Registry, Value,
-    args,
+    Context, DependsOn, FunctionEntry, LocalFuture, NativeResult, Param, ParamType, PhpArray,
+    Registry, Value, args,
 };
 
 use super::callback::{check_callback, check_callback_or_null};
@@ -123,7 +123,8 @@ const ARRAY_FILTER: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("mode", ParamType::Int).optional(),
     ],
     array_filter,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_filter(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {
@@ -169,7 +170,8 @@ const ARRAY_REDUCE: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("initial", ParamType::Mixed).optional(),
     ],
     array_reduce,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_reduce(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(async move {

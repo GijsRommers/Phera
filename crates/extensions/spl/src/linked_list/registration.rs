@@ -6,8 +6,8 @@
 //! ```
 
 use phera_extension_api::{
-    ClassEntry, ClassHooks, ConstantValue, MethodEntry as Method, NativeClone, Param, ParamType,
-    Registry, Value,
+    ClassEntry, ClassHooks, ConstantValue, DependsOn, MethodEntry as Method, NativeClone, Param,
+    ParamType, Registry, Value,
 };
 
 use super::{CLASS, cursor, dimensions, methods};
@@ -46,23 +46,31 @@ pub(crate) fn register(registry: &mut Registry) {
                 Method::public("add", &[INDEX_INT, VALUE], methods::add).tentative_return("void"),
                 Method::public("pop", &[], methods::pop)
                     .with_direct(methods::pop_direct)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("mixed"),
                 Method::public("shift", &[], methods::shift)
                     .with_direct(methods::shift_direct)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("mixed"),
                 Method::public("push", &[VALUE], methods::push)
                     .with_direct(methods::push_direct)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("void"),
-                Method::public("unshift", &[VALUE], methods::unshift).tentative_return("void"),
+                Method::public("unshift", &[VALUE], methods::unshift)
+                    .depends_on(DependsOn::Arguments)
+                    .tentative_return("void"),
                 Method::public("top", &[], methods::top)
                     .with_reading_direct(|list, _| methods::last(list))
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("mixed"),
                 Method::public("bottom", &[], methods::bottom)
                     .with_reading_direct(|list, _| methods::first(list))
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("mixed"),
                 Method::public("__debugInfo", &[], methods::debug_info).tentative_return("array"),
                 Method::public("count", &[], methods::count)
                     .with_reading_direct(|list, _| methods::stored_count(list).ok().map(Value::Int))
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("int"),
                 Method::public("isEmpty", &[], methods::is_empty)
                     .with_reading_direct(|list, _| {
@@ -70,23 +78,31 @@ pub(crate) fn register(registry: &mut Registry) {
                             .ok()
                             .map(|count| Value::Bool(count == 0))
                     })
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("bool"),
                 Method::public("setIteratorMode", &[MODE], methods::set_mode)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("int"),
-                Method::public("getIteratorMode", &[], methods::get_mode).tentative_return("int"),
+                Method::public("getIteratorMode", &[], methods::get_mode)
+                    .depends_on(DependsOn::Arguments)
+                    .tentative_return("int"),
                 Method::public("offsetExists", &[INDEX], dimensions::offset_exists)
                     .with_reading_direct(|object, args| {
                         dimensions::direct_exists(object, args.first()?.as_ref()?).map(Value::Bool)
                     })
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("bool"),
                 Method::public("offsetGet", &[INDEX], dimensions::offset_get)
                     .with_reading_direct(|object, args| {
                         dimensions::direct_get(object, args.first()?.as_ref()?)
                     })
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("mixed"),
                 Method::public("offsetSet", &[INDEX, VALUE], dimensions::offset_set)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("void"),
                 Method::public("offsetUnset", &[INDEX], dimensions::offset_unset)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("void"),
                 Method::public("rewind", &[], cursor::rewind).tentative_return("void"),
                 Method::public("current", &[], cursor::current).tentative_return("mixed"),
@@ -111,9 +127,11 @@ pub(crate) fn register(registry: &mut Registry) {
             &[
                 Method::public("enqueue", &[VALUE], methods::push)
                     .with_direct(methods::push_direct)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("void"),
                 Method::public("dequeue", &[], methods::shift)
                     .with_direct(methods::shift_direct)
+                    .depends_on(DependsOn::Arguments)
                     .tentative_return("mixed"),
             ]
         },

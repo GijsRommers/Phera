@@ -9,8 +9,8 @@ use phera_extension_api::value::Shared;
 
 use phera_extension_api::value::to_int;
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args, finish_now, prepare_call,
+    Context, DependsOn, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args, finish_now, prepare_call,
 };
 
 use crate::apply;
@@ -34,7 +34,9 @@ const ARRAY: &[Param] = &[
 ];
 
 pub fn register(registry: &mut Registry) {
-    registry.function(FunctionEntry::asynchronous("filter_var", VAR, var));
+    registry.function(
+        FunctionEntry::asynchronous("filter_var", VAR, var).depends_on(DependsOn::Worker),
+    );
     registry.register_sync_selector("filter_var", |slots| {
         is_plain(slots).then_some(|context, arguments| {
             finish_now(filter(context, arguments[0].clone(), &arguments[1..]))

@@ -14,12 +14,15 @@ use crate::{
         prepared_call::PreparedCallee,
     },
     classes::MethodBody,
+    closure_methods::ClosureMethod,
+    error_handlers::HandlerFunction,
     intrinsics::Intrinsic,
+    output_buffer::OutputFunction,
     spl_autoload::SplAutoload,
 };
-use phera_bytecode::{BinaryOp, BuiltinFrame, CallResult, Instruction as I, PathBase, Reg};
+use phera_bytecode::{BuiltinFrame, CallResult, Instruction as I, PathBase, PathId, Reg, Step};
 use phera_extension_api::{DependsOn, NativeError, RequestState};
-use phera_value::Value;
+use phera_value::{Shared, Value};
 use std::path::PathBuf;
 
 pub(super) struct Probe {
@@ -34,6 +37,13 @@ pub(super) struct Probe {
     /// Set while a function runs whose registration says that it uses no
     /// extension state: how often the state was used before.
     state_uses: Option<u32>,
+    /// Where the answer of a function goes that only leaves no trace when it
+    /// succeeds (`DependsOn::Success`).
+    answer: Option<Reg>,
+    /// Whether the server fills this key of `$_SERVER` from a request.
+    is_request_key: fn(&[u8]) -> bool,
+    /// The arguments of the call being prepared hold `$_SERVER`.
+    sends_input: bool,
 }
 
 // Paths and dependency checks are append-only during observation. A saved
@@ -48,7 +58,14 @@ const INPUTS: [&str; 6] = ["_SERVER", "_GET", "_POST", "_COOKIE", "_REQUEST", "_
 
 impl Vm {
     /// Start with the worker's pre-request extension state for the copy.
-    pub fn track_prefix(&mut self, clean: RequestState, entry: PathBuf) {
+    /// `is_request_key` says which keys of `$_SERVER` a request can fill; the
+    /// others hold the worker's environment.
+    pub fn track_prefix(
+        &mut self,
+        clean: RequestState,
+        entry: PathBuf,
+        is_request_key: fn(&[u8]) -> bool,
+    ) {
         self.snapshot.prefix = Some(Box::new(Probe {
             clean,
             paths: vec![entry],
@@ -59,6 +76,9 @@ impl Vm {
             dependencies: Default::default(),
             pending: None,
             state_uses: None,
+            answer: None,
+            is_request_key,
+            sends_input: false,
         }));
     }
 
@@ -99,6 +119,9 @@ impl Vm {
     ) -> Result<BatchExit, NativeError> {
         loop {
             let mut probe = self.snapshot.prefix.take().unwrap();
+            // What a callback does is not the calling function's own.
+            probe.state_uses = None;
+            let sent_input = std::mem::take(&mut probe.sends_input);
             let frame = self
                 .current()
                 .ok_or_else(|| internal_error!("missing prefix frame"))?;
@@ -112,6 +135,11 @@ impl Vm {
                     .pending
                     .take()
                     .is_none_or(|pending| pending.finish(self, &mut probe.dependencies))
+                && probe.answer.take().is_none_or(|dst| match self.get(dst) {
+                    Value::Null => false,
+                    Value::Boolean(answer) => answer.get(),
+                    _ => true,
+                })
                 && !self.call_stack.memory.is_exceeded()
                 && self.output.is_empty()
                 && !self.pending_callbacks
@@ -130,7 +158,7 @@ impl Vm {
                 || probe.paths.len() > 256
                 || !self.prefix_instruction(instruction, &mut probe)
             {
-                if clean && stop == 0 {
+                if clean && stop == 0 && !sent_input {
                     self.capture_prefix(&mut probe);
                 }
                 self.snapshot.prefix = Some(probe);
@@ -149,6 +177,7 @@ impl Vm {
                 self.capture_prefix(&mut probe);
             }
             probe.steps += 1;
+            let scratch = self.input_scratch(instruction);
             self.snapshot.prefix = Some(probe);
             // Use the ordinary one-op handler. Even the debugger's fast
             // handler can combine a call with the following argument sends.
@@ -169,6 +198,11 @@ impl Vm {
                 self.execute::<false>(instruction, stop, work)?
             };
             self.check_state_uses();
+            // Reading a key of `$_SERVER` leaves the whole table in the
+            // path's scratch register.
+            if let Some(scratch) = scratch {
+                self.set(scratch, Value::Null);
+            }
             if let Some(exit) = exit {
                 if stop == 0 && matches!(exit, BatchExit::Returned(_)) {
                     self.cancel_prefix();
@@ -191,16 +225,72 @@ impl Vm {
         }
     }
 
-    /// Whether every request gets the same from a call of `entry`, whatever
-    /// its arguments are.
-    fn prefix_native(&self, entry: &phera_extension_api::FunctionEntry, probe: &mut Probe) -> bool {
-        match entry.depends_on {
+    /// Whether every request gets the same from this call of a built-in
+    /// function. `base` is the register of its first argument, `count` their
+    /// number and `used` the register of an answer that is read.
+    fn prefix_native(
+        &self,
+        entry: &phera_extension_api::FunctionEntry,
+        (base, count): (usize, usize),
+        used: Option<Reg>,
+        probe: &mut Probe,
+    ) -> bool {
+        if entry.depends_on != DependsOn::Unknown {
+            return self.prefix_declared(entry.depends_on, used, probe);
+        }
+        self.registers.with_arguments(base, count, |arguments| {
+            let is_text = |slot: &Option<Value>| {
+                slot.as_ref()
+                    .is_some_and(|value| value.as_str_bytes().is_some())
+            };
+            match (entry.name, arguments) {
+                ("assert", _) => successful_assert(arguments),
+                // No by-reference count, array traversal or __toString().
+                ("str_replace" | "str_ireplace", [_, _, _]) => arguments.iter().all(is_text),
+                // INI defaults and environment belong to this worker.
+                // putenv() stops the probe.
+                ("ini_get" | "getenv", [name]) => is_text(name),
+                ("ini_set", [Some(name), Some(_)]) => name
+                    .as_str_bytes()
+                    .is_some_and(|name| self.ini_stays_in_vm(name)),
+                (name, [Some(value)]) => {
+                    probe.pending = used.and_then(|dst| Pending::start(self, name, value, dst));
+                    probe.pending.is_some()
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Whether a built-in with this declaration does the same in every
+    /// request, and what has to be checked after it.
+    fn prefix_declared(&self, on: DependsOn, used: Option<Reg>, probe: &mut Probe) -> bool {
+        match on {
             DependsOn::Unknown => false,
             DependsOn::Arguments => {
                 probe.state_uses = Some(self.state.uses());
                 true
             }
             DependsOn::Worker => true,
+            DependsOn::Success => {
+                probe.answer = used;
+                used.is_some()
+            }
+        }
+    }
+
+    /// A built-in runs another one that PHP code passed to it, as in
+    /// `array_map('time', $list)`. No instruction names that call, so it is
+    /// judged here, before it runs.
+    #[cold]
+    pub(crate) fn observe_native_callback(&mut self) {
+        let Some(mut probe) = self.snapshot.prefix.take() else {
+            return;
+        };
+        let same = self.prefix_call(&mut probe, None);
+        self.snapshot.prefix = Some(probe);
+        if !same {
+            self.cancel_prefix();
         }
     }
 
@@ -248,14 +338,21 @@ impl Vm {
             || !self.native_callback_sites.is_empty()
             || self.pending_dimension.is_some()
             || self.initializer_class.is_some()
-            || !INPUTS
-                .iter()
-                .all(|key| matches!(self.globals.get(key), Some(phera_value::Value::Array(_))))
+            || !INPUTS.iter().all(|key| {
+                // Reading `$_SERVER['KEY']` puts the table in a cell.
+                self.globals
+                    .get(key)
+                    .is_some_and(|table| matches!(&*table.deref(), Value::Array(_)))
+            })
         {
             return;
         }
         probe.next_fallback = (probe.steps * 2).max(128);
         let saved = INPUTS.map(|key| self.globals.take(key));
+        debug_assert!(
+            !self.registers_hold(saved[0].as_ref()),
+            "a register of the checkpoint holds $_SERVER"
+        );
         std::mem::swap(&mut self.state, &mut probe.clean);
         self.classes.build_method_tables();
         // Snapshot bookkeeping belongs to the worker.
@@ -282,7 +379,7 @@ impl Vm {
 
     /// Check the resolved target, including calls through variables. User
     /// code stays under observation, even when called by an autoloader.
-    fn prefix_call(&self, probe: &mut Probe, dst: Reg, result: CallResult) -> bool {
+    fn prefix_call(&self, probe: &mut Probe, used: Option<Reg>) -> bool {
         let Some(call) = self.call_stack.last_call() else {
             return false;
         };
@@ -315,6 +412,13 @@ impl Vm {
                                     .all(|p| p.initializer.is_none())
                             });
                     }
+                    // The VM keeps the handlers, and a fork copies them.
+                    CallTarget::Intrinsic(Intrinsic::Handler(function)) => {
+                        return !matches!(function, HandlerFunction::TriggerError);
+                    }
+                    CallTarget::Intrinsic(Intrinsic::Output(OutputFunction::Level)) => {
+                        return self.output_writer.buffers.len() == 0;
+                    }
                     CallTarget::Intrinsic(i) => {
                         return matches!(
                             i,
@@ -323,6 +427,7 @@ impl Vm {
                                     | ClassFunction::ClassAlias
                                     | ClassFunction::InterfaceExists
                                     | ClassFunction::MethodExists
+                                    | ClassFunction::GetObjectVars
                             ) | Intrinsic::Runtime(
                                 RuntimeFunction::ExtensionLoaded | RuntimeFunction::PhpVersion
                             ) | Intrinsic::IsCallable
@@ -330,17 +435,25 @@ impl Vm {
                                 | Intrinsic::Defined
                                 | Intrinsic::Define
                                 | Intrinsic::FunctionExists
+                                | Intrinsic::ArrayMap
                                 | Intrinsic::SplAutoload(
                                     SplAutoload::Register | SplAutoload::Unregister
                                 )
                         );
                     }
                     CallTarget::Method { method, .. } => {
-                        return matches!(
-                            method.body,
+                        return match &method.body {
                             MethodBody::User(_)
-                                | MethodBody::Closure(crate::closure_methods::ClosureMethod::Bind)
-                        );
+                            | MethodBody::Closure(
+                                ClosureMethod::Bind
+                                | ClosureMethod::BindTo
+                                | ClosureMethod::FromCallable,
+                            ) => true,
+                            MethodBody::Native(entry) => {
+                                self.prefix_declared(entry.depends_on, used, probe)
+                            }
+                            _ => false,
+                        };
                     }
                     target => return php_target(target),
                 }
@@ -349,27 +462,109 @@ impl Vm {
         let Ok(entry) = self.native_entry(id) else {
             return false;
         };
-        if self.prefix_native(&entry, probe) {
-            return true;
+        // A name says nothing about where an argument is.
+        (entry.depends_on != DependsOn::Unknown || self.call_stack.top_named().is_none())
+            && self.prefix_native(&entry, (call.base(), call.sent as usize), used, probe)
+    }
+
+    /// Whether this path means the same place, and the same value, in every
+    /// request.
+    fn prefix_path(&self, path: PathId) -> bool {
+        match self.current().unwrap().function().paths[path.index()].base {
+            PathBase::Globals | PathBase::Named(_) => false,
+            PathBase::GlobalNamed { name, .. } => self
+                .get(name)
+                .as_str_bytes()
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .is_some_and(|s| !reserved(s)),
+            PathBase::This { .. }
+            | PathBase::Register(_)
+            | PathBase::NamedStaticProperty { .. }
+            | PathBase::StaticProperty { .. } => true,
         }
-        if entry.name == "assert" {
-            return self.call_stack.top_named().is_none()
-                && self.registers.with_arguments(
-                    call.base(),
-                    call.sent as usize,
-                    successful_assert,
-                );
-        }
-        // Calls with an assignment in the argument can use the prepared
-        // call stack. Only trust a resolved target and a plain string slot.
-        if call.sent != 1 || self.call_stack.top_named().is_some() || result != CallResult::Used {
-            return false;
-        }
-        let Some(value) = self.registers.value_at(call.base()) else {
+    }
+
+    /// The scratch register of a path that starts at `$_SERVER`.
+    fn server_path(&self, path: PathId) -> Option<Reg> {
+        let PathBase::GlobalNamed { name, scratch } =
+            self.current()?.function().paths[path.index()].base
+        else {
+            return None;
+        };
+        (self.get(name).as_str_bytes() == Some(b"_SERVER")).then_some(scratch)
+    }
+
+    /// Whether `path` reads one key of `$_SERVER` that no request can fill,
+    /// so that it is the worker's environment or missing in every request:
+    ///
+    /// ```php
+    /// $environment = $_SERVER['APP_ENV'] ?? 'production';   // the same
+    /// $method = $_SERVER['REQUEST_METHOD'];                 // not the same
+    /// ```
+    fn reads_worker_key(&self, path: PathId, probe: &Probe) -> bool {
+        self.server_path(path).is_some()
+            && matches!(
+                self.current().unwrap().function().paths[path.index()].steps.as_slice(),
+                [Step::Index(key)] if self.is_worker_key(&self.get(*key), probe)
+            )
+    }
+
+    fn is_worker_key(&self, key: &Value, probe: &Probe) -> bool {
+        key.as_str_bytes()
+            .is_some_and(|key| !(probe.is_request_key)(key))
+    }
+
+    /// Whether `path` is all of `$_SERVER` as the second argument of
+    /// `array_key_exists()` with a key that no request can fill. The call is
+    /// the next instruction, and no copy is made while its arguments wait.
+    fn sends_server(&self, path: PathId, probe: &Probe) -> bool {
+        let Some(call) = self.call_stack.last_call() else {
             return false;
         };
-        probe.pending = Pending::start(self, entry.name, value, dst);
-        probe.pending.is_some()
+        let id = match (call.callee, self.call_stack.top_callee().map(|c| &c.target)) {
+            (PreparedCallee::Native(id), _) => id,
+            (_, Some(CallTarget::Native(id))) => *id,
+            _ => return false,
+        };
+        self.server_path(path).is_some()
+            && self.current().unwrap().function().paths[path.index()]
+                .steps
+                .is_empty()
+            && call.sent == 1
+            && self.call_stack.top_named().is_none()
+            && self
+                .native_entry(id)
+                .is_ok_and(|entry| matches!(entry.name, "array_key_exists" | "key_exists"))
+            && self
+                .registers
+                .value_at(call.base())
+                .is_some_and(|key| self.is_worker_key(key, probe))
+    }
+
+    /// Whether a live register has this table, for the check on
+    /// [`Vm::input_scratch`].
+    fn registers_hold(&self, table: Option<&Value>) -> bool {
+        let table = table.map(|table| table.deref().clone());
+        let Some(Value::Array(table)) = table else {
+            return false;
+        };
+        self.registers
+            .with_arguments(0, self.registers.len(), |slots| {
+                slots.iter().flatten().any(
+                    |value| matches!(&*value.deref(), Value::Array(array) if Shared::ptr_eq(array, &table)),
+                )
+            })
+    }
+
+    /// The register in which `op` leaves `$_SERVER`.
+    fn input_scratch(&self, op: I) -> Option<Reg> {
+        match op {
+            I::Fetch { path, .. }
+            | I::FetchIndex { path, .. }
+            | I::IssetPath { path, .. }
+            | I::SendPath { path } => self.server_path(path),
+            _ => None,
+        }
     }
 
     /// Whether an instruction does the same in every request, so that the
@@ -414,61 +609,27 @@ impl Vm {
                 probe.paths.push(path);
                 true
             }
-            I::Fetch { path, .. }
-            | I::FetchIndex { path, .. }
-            | I::FetchProp { path, .. }
+            // Reads that `$_SERVER` can be part of.
+            I::Fetch { path, .. } | I::FetchIndex { path, .. } | I::IssetPath { path, .. } => {
+                self.prefix_path(path) || self.reads_worker_key(path, probe)
+            }
+            I::SendPath { path } => {
+                probe.sends_input = self.sends_server(path, probe);
+                probe.sends_input || self.prefix_path(path)
+            }
+            // Magic methods, property hooks and `ArrayAccess` are PHP code,
+            // or methods of an object that `eligible_class` let through.
+            I::FetchProp { path, .. }
             | I::AssignProp { path, .. }
+            | I::IncDecProp { path, .. }
             | I::AssignPath { path, .. }
             | I::AssignPathFromLocal { path, .. }
-            | I::SendPath { path, .. } => match function.paths[path.index()].base {
-                PathBase::Globals | PathBase::Named(_) => false,
-                PathBase::GlobalNamed { name, .. } => self
-                    .get(name)
-                    .as_str_bytes()
-                    .and_then(|v| std::str::from_utf8(v).ok())
-                    .is_some_and(|s| !reserved(s)),
-                PathBase::This { .. }
-                | PathBase::Register(_)
-                | PathBase::NamedStaticProperty { .. }
-                | PathBase::StaticProperty { .. } => true,
-            },
-            I::IncDecProp {
-                path,
-                is_this: true,
-                ..
-            } => {
-                // An ordinary integer slot has no read/write callbacks. Keep
-                // overloads, property hooks, references and lazy objects out.
-                let path = &function.paths[path.index()];
-                let (PathBase::This { .. }, [phera_bytecode::Step::Property(name)], Some(object)) =
-                    (path.base, path.steps.as_slice(), frame.this())
-                else {
-                    return false;
-                };
-                let Some(class) = object
-                    .class
-                    .as_any()
-                    .downcast_ref::<crate::classes::Class>()
-                else {
-                    return false;
-                };
-                if !eligible_class(class)
-                    || object.lazy().is_some()
-                    || object.class.has_property_magic()
-                {
-                    return false;
-                }
-                let (Some(Value::Int(n)), Some(key)) =
-                    self.property_slot(object, &unit.names[name.index()])
-                else {
-                    return false;
-                };
-                // Decline redeclarations and integer overflow into float.
-                let mut declarations = class.defaults_keyed(&key);
-                !matches!(n, i64::MIN | i64::MAX)
-                    && matches!((declarations.next(), declarations.next()), (Some((_, p)), None)
-                        if p.hooks.is_none() && !p.is_readonly && p.set_visibility.is_none())
-            }
+            | I::AssignOpPath { path, .. }
+            | I::IncDecPath { path, .. }
+            | I::UnsetPath { path }
+            | I::MakeReference { path, .. }
+            | I::BindReference { path, .. }
+            | I::IterStartReference { path, .. } => self.prefix_path(path),
             I::CallNativeDirect {
                 function,
                 args,
@@ -477,64 +638,28 @@ impl Vm {
                 result,
             } => {
                 let name = &unit.symbols[function.index()].name;
-                if self
-                    .registry
-                    .get_folded_function(name)
-                    .is_some_and(|entry| self.prefix_native(entry, probe))
-                {
+                // The only function of the VM's own among these. What it
+                // calls is observed.
+                if name == "array_map" {
                     return true;
                 }
-                if name == "assert" {
-                    return self.registers.with_arguments(
-                        frame.base() + args.index(),
-                        usize::from(count),
-                        successful_assert,
-                    );
-                }
-                // No by-reference count, array traversal or __toString().
-                if count == 3 && matches!(name.as_str(), "str_replace" | "str_ireplace") {
-                    return self.registers.with_arguments(
-                        frame.base() + args.index(),
-                        3,
-                        |slots| {
-                            slots.len() == 3
-                                && slots.iter().all(|slot| {
-                                    matches!(slot, Some(Value::String(_) | Value::InternedStr(_)))
-                                })
-                        },
-                    );
-                }
-                if count != 1 {
-                    return false;
-                }
-                // INI defaults and environment belong to this worker. Writes
-                // stop the probe. error_reporting is copied with the VM.
-                if matches!(name.as_str(), "ini_get" | "getenv") {
-                    return self.get(args).is_string();
-                }
-                if result != CallResult::Used {
-                    return false;
-                }
-                probe.pending = Pending::start(self, name, &self.get(args), dst);
-                probe.pending.is_some()
+                self.registry
+                    .get_folded_function(name)
+                    .is_some_and(|entry| {
+                        self.prefix_native(
+                            entry,
+                            (frame.base() + args.index(), usize::from(count)),
+                            (result == CallResult::Used).then_some(dst),
+                            probe,
+                        )
+                    })
             }
             I::BindGlobal { name, .. } => !reserved(&unit.names[name.index()]),
-            I::Cast {
-                to: phera_bytecode::CastKind::Bool,
-                src,
-                ..
-            } => !self.get(src).is_object(),
-            I::Call { dst, result } => self.prefix_call(probe, dst, result),
-            I::AssignOp {
-                op: BinaryOp::Concat,
-                local,
-                src,
+            I::Call { dst, result } => {
+                self.prefix_call(probe, (result == CallResult::Used).then_some(dst))
             }
-            | I::AssignOpTake {
-                op: BinaryOp::Concat,
-                local,
-                src,
-            } => self.get(local).is_string() && self.get(src).is_string(),
+            // Unpacking anything else runs an iterator.
+            I::ArraySpread { src, .. } | I::SendSpread { src } => self.get(src).is_array(),
             // Dynamic instanceof only consults the linked class table. No
             // autoload, coercion or effects for valid class operands.
             I::DynamicInstanceOf { class, .. }
@@ -557,6 +682,14 @@ impl Vm {
             I::New { class } => self
                 .symbol_class(class)
                 .is_ok_and(|class| class.as_deref().is_none_or(eligible_class)),
+            I::Clone { src, .. } => match &self.get(src) {
+                Value::Object(object) => object
+                    .class
+                    .as_any()
+                    .downcast_ref::<crate::classes::Class>()
+                    .is_some_and(eligible_class),
+                _ => false,
+            },
             I::BuiltinUnary { op, .. } | I::NamespacedBuiltin { op, .. } => {
                 use phera_bytecode::BuiltinUnary::*;
                 matches!(
@@ -572,11 +705,9 @@ impl Vm {
                         | StrToLower
                 )
             }
-            // The assertion switch belongs to the copied INI state.
-            I::BuiltinFrame {
-                op: BuiltinFrame::AssertionsDisabled,
-                ..
-            }
+            // The assertion switch belongs to the copied INI state, and the
+            // other operations read the running call.
+            I::BuiltinFrame { .. }
             | I::LoadInt { .. }
             | I::LoadNull { .. }
             | I::LoadBool { .. }
@@ -588,6 +719,13 @@ impl Vm {
             | I::Clear { .. }
             | I::ClearSet { .. }
             | I::Nop
+            | I::UnsetLocal { .. }
+            | I::IssetLocal { .. }
+            | I::IncDecLocal { .. }
+            | I::IncLocalJump { .. }
+            | I::AssignOp { .. }
+            | I::AssignOpTake { .. }
+            | I::Cast { .. }
             | I::AppendLocal { .. }
             | I::GuardBuiltin { .. }
             | I::Unary { .. }
@@ -630,10 +768,13 @@ impl Vm {
             | I::NewArray { .. }
             | I::ArraySet { .. }
             | I::ArrayPush { .. }
+            | I::ArrayPushReference { .. }
+            | I::ArraySetReference { .. }
             | I::ArrayKeyExists { .. }
             | I::InLiteralArray { .. }
             | I::FetchConstant { .. }
             | I::FetchClassName { .. }
+            | I::FetchClassConstant { .. }
             | I::FetchNamedClassConstant { .. }
             | I::InstanceOf { .. }
             | I::InstanceOfBranch { .. }
@@ -642,14 +783,12 @@ impl Vm {
             | I::DeclareFunction { .. }
             | I::DeclareConstant { .. }
             | I::Capture { .. }
-            | I::MakeClosure { .. } => true,
-            // Other operands than the ones above can call PHP code, read
-            // request input or report something.
-            I::IncDecProp { .. }
-            | I::Cast { .. }
-            | I::AssignOp { .. }
-            | I::AssignOpTake { .. }
-            | I::BuiltinFrame { .. } => false,
+            | I::MakeClosure { .. }
+            | I::MakeCallable { .. }
+            | I::NameArgument { .. }
+            | I::BindStatic { .. }
+            | I::InitStatic { .. }
+            | I::ReturnReference { .. } => true,
             // Output, the end of the script, and code or names that are
             // only known when they run.
             I::Echo { .. }
@@ -674,31 +813,6 @@ impl Vm {
             | I::FinallyReturn { .. }
             | I::FinallyDiscard { .. }
             | I::Throw { .. } => false,
-            // Not looked at yet. Most only change VM state that a fork
-            // copies, but some can call a hook, a destructor or an
-            // autoloader.
-            I::UnsetLocal { .. }
-            | I::UnsetPath { .. }
-            | I::IncDecLocal { .. }
-            | I::IncLocalJump { .. }
-            | I::IncDecPath { .. }
-            | I::AssignOpPath { .. }
-            | I::IssetLocal { .. }
-            | I::IssetPath { .. }
-            | I::Clone { .. }
-            | I::MakeReference { .. }
-            | I::BindReference { .. }
-            | I::BindStatic { .. }
-            | I::InitStatic { .. }
-            | I::FetchClassConstant { .. }
-            | I::ArraySpread { .. }
-            | I::ArrayPushReference { .. }
-            | I::ArraySetReference { .. }
-            | I::IterStartReference { .. }
-            | I::SendSpread { .. }
-            | I::NameArgument { .. }
-            | I::MakeCallable { .. }
-            | I::ReturnReference { .. } => false,
         }
     }
 }
@@ -714,31 +828,33 @@ fn successful_assert(args: &[Option<Value>]) -> bool {
     )
 }
 
+/// Whether `new` of this class makes an object that a fork can copy: one of
+/// PHP properties only, or one whose built-in state has a hook for it. The
+/// constructor is a call of its own.
 fn eligible_class(class: &crate::classes::Class) -> bool {
-    // SPL's linked lists allocate empty storage lazily. Construction runs
-    // no native code, and subsequent method calls still go through prefix_call.
-    if class.origin == crate::classes::class::ClassOrigin::Native {
-        return class.constructor.is_none()
-            && matches!(
-                class.name.as_str(),
-                "SplDoublyLinkedList" | "SplStack" | "SplQueue"
-            );
-    }
-    class.origin == crate::classes::class::ClassOrigin::User
-        && !class.has_native_layout
+    use crate::classes::class::ClassOrigin;
+    matches!(class.origin, ClassOrigin::User | ClassOrigin::Native)
         && !class.is_throwable
-        && class.hooks.is_none()
+        && class
+            .hooks
+            .as_ref()
+            .is_none_or(|hooks| hooks.fork.is_some())
 }
 
+/// Superglobals that hold the request. `$_ENV` is not one of them: it is the
+/// worker's environment, and the copy has what the script wrote to it.
 fn reserved(name: &str) -> bool {
-    matches!(name, "GLOBALS" | "_ENV" | "_SESSION") || INPUTS.contains(&name)
+    matches!(name, "GLOBALS" | "_SESSION") || INPUTS.contains(&name)
 }
 
 fn php_target(target: &CallTarget) -> bool {
     match target {
         CallTarget::Method { method, .. } => matches!(method.body, MethodBody::User(_)),
-        CallTarget::User(_) | CallTarget::Closure(_) => true,
-        _ => false,
+        CallTarget::Magic(call) => matches!(call.method.body, MethodBody::User(_)),
+        CallTarget::User(_) => true,
+        // `time(...)` is a closure too.
+        CallTarget::Closure(closure) => crate::closures::closure_function(closure).is_some(),
+        CallTarget::Native(_) | CallTarget::Intrinsic(_) => false,
     }
 }
 

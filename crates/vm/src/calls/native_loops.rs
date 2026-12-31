@@ -444,6 +444,11 @@ impl Vm {
         let crate::calls::call_state::CallTarget::Native(id) = callee.target else {
             return Ok(None);
         };
+        // The general path looks at each callback
+        // (`Vm::observe_native_callback`).
+        if self.tracking_prefix() {
+            return Ok(None);
+        }
         let entry = self.native_entry(id)?;
         let Some(handler) = entry.handler.sync_body() else {
             return Ok(None);

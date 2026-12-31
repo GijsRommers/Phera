@@ -79,7 +79,8 @@ const UCFIRST: FunctionEntry = FunctionEntry::lean(
     "ucfirst",
     &[Param::new("string", ParamType::String)],
     ucfirst,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn ucfirst(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
@@ -102,7 +103,8 @@ const LCFIRST: FunctionEntry = FunctionEntry::lean(
     "lcfirst",
     &[Param::new("string", ParamType::String)],
     lcfirst,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn lcfirst(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let string = args::bytes(arguments, 0);
