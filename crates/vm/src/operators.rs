@@ -374,8 +374,30 @@ pub(crate) fn fast_numeric_binary(
                 _ => return None,
             })
         }
+        (Value::Boolean(_) | Value::Int(_), Value::Boolean(_) | Value::Int(_)) => {
+            boolean_arithmetic(operator, left, right)
+        }
         _ => None,
     }
+}
+
+/// `$found += in_array($key, $keys)`: a boolean counts as 0 or 1, without a
+/// diagnostic. Comparisons with a boolean compare truth instead.
+#[inline(never)]
+fn boolean_arithmetic(operator: BinaryOp, left: &Value, right: &Value) -> Option<Value> {
+    let number = |value: &Value| match value {
+        Value::Boolean(flag) => i64::from(flag.get()),
+        Value::Int(number) => *number,
+        _ => 0,
+    };
+    let (left, right) = (number(left), number(right));
+    match operator {
+        BinaryOp::Add => left.checked_add(right),
+        BinaryOp::Subtract => left.checked_sub(right),
+        BinaryOp::Multiply => left.checked_mul(right),
+        _ => None,
+    }
+    .map(Value::Int)
 }
 
 /// The common scalar cases do not need PHP's general coercion machinery.
