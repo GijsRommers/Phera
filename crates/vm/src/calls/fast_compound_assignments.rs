@@ -246,9 +246,7 @@ impl Machine<'_> {
         body: &Path,
         update: impl FnOnce(&mut Value, Accepts) -> Option<T>,
     ) -> Option<T> {
-        let cell = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index())?;
+        let cell = self.prop_site(position.frame.function, path)?;
         let (object, site) = self.writable_site(position, (path, cell), body)?;
         let accepts = if (site.scope_flags & PropSite::PROP_UNTYPED) != 0 {
             Accepts::ANY

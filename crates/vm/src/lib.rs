@@ -105,6 +105,7 @@ mod fast_tier;
 mod fast_values;
 mod fibers;
 mod finally;
+mod flat_paths;
 mod function_facts;
 mod function_introspection;
 mod function_table;

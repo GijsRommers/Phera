@@ -119,6 +119,7 @@ impl Compiler<'_> {
                     AttributePlacement::Declaration(AttributeTarget::ClassConstant),
                 )?;
                 self.reject_member_set_visibility(modifiers, "class constant", member.span)?;
+                let deprecated = self.has_builtin(attributes, "Deprecated");
                 for constant in items {
                     if constant.name.name.eq_ignore_ascii_case("class") {
                         return Err(self.error("A class constant must not be called 'class'; it is reserved for class name fetching", self.lines.line(member.span.start)));
@@ -130,6 +131,7 @@ impl Compiler<'_> {
                             &constant.name.name,
                             &constant.value,
                             declared_type.as_deref(),
+                            deprecated,
                             constant_line,
                         )?;
                     } else {

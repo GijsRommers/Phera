@@ -74,8 +74,8 @@ pub(super) struct Compiler<'ast> {
     /// __CLASS__ is lexical and does not change when a closure is rebound.
     pub(super) class_scope: Option<String>,
     pub(super) trait_scope: Option<String>,
-    /// Earlier self:: constants whose kinds are known while folding array spreads.
-    pub(super) literal_members: Option<Rc<HashMap<String, &'static str>>>,
+    /// The class's own constants declared so far whose kind is known here.
+    pub(super) literal_members: Option<Rc<HashMap<String, LiteralMember>>>,
     /// Defaults validate whole expressions before ordinary array lowering.
     pub(super) in_initializer: bool,
     /// The resolved `extends` of the class being compiled, when it is a class
@@ -93,6 +93,15 @@ pub(super) struct Compiler<'ast> {
     pub(super) guarded_closures: Vec<crate::expressions::closures::GuardedClosure>,
     pub(super) native_functions: Option<&'ast crate::NativeFunctions<'ast>>,
 }
+
+/// `const LIMIT = 10;` in the class being compiled.
+#[derive(Clone)]
+pub(super) struct LiteralMember {
+    pub(super) kind: &'static str,
+    /// What `self::LIMIT` can be replaced by, if PHP does so as well.
+    pub(super) value: Option<Constant>,
+}
+
 impl<'ast> Compiler<'ast> {
     /// Start an independent function builder in the current namespace.
     pub(super) fn new(

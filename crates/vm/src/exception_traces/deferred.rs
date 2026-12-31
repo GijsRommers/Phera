@@ -183,6 +183,9 @@ impl DeferredTrace {
         // The loop already has the running frame with its current instruction.
         // Only its callers need to be read from the stack.
         let (_, callers) = stack.frames().split_last()?;
+        if callee.is_announced() {
+            return None;
+        }
         let mut trace = Box::new(Self {
             frames: Cell::new(Frames::with_capacity(callers.len())),
             materialized: OnceCell::new(),
@@ -197,8 +200,10 @@ impl DeferredTrace {
                 called: stack.called(index),
                 ..callee
             };
-            // Suspended native calls have their own trace entries.
-            if callee.extras.invoked.is_some()
+            // Suspended native calls have their own trace entries, and a
+            // call that is only announced has none.
+            if caller.is_announced()
+                || callee.extras.invoked.is_some()
                 || callee
                     .extras
                     .property_hook

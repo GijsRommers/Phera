@@ -41,6 +41,8 @@ use crate::classes::property_table::PackedProp;
 use crate::classes::{Class, ClassIndex, ClassTable};
 use crate::code_table::FunctionIndex;
 use crate::fast::{ScalarStep, duplicate, frees_on_drop, store, store_integer};
+use crate::fast_values::string_offset_element;
+use crate::flat_paths::PathView;
 use crate::function_facts::FunctionFacts;
 use crate::magic_properties::PropertyHook;
 use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
@@ -378,6 +380,11 @@ impl Machine<'_> {
                     None => return None,
                 },
                 Value::Null if quiet => return Some(Value::Null),
+                // `ord($this->text[$at])`
+                Value::InternedStr(_) | Value::String(_) if at + 1 == steps.len() => {
+                    let key = self.registers.value_at(base + register.index())?;
+                    return string_offset_element(current.as_str_bytes()?, key, quiet);
+                }
                 _ => return None,
             }
         }
@@ -659,9 +666,9 @@ impl Machine<'_> {
         }
     }
 
-    /// Fast out-of-line `FetchProp` using `Machine`'s cached flat `prop_sites`
-    /// slice and direct slot access (zero `this_and_window_at`, zero
-    /// `function_parts`, zero `OnceCell`, zero `PropertyTable` probe on hit).
+    /// Fast out-of-line `FetchProp`: the path's site from the file's flat
+    /// `prop_sites`, then the slot (zero `this_and_window_at`, zero
+    /// `function_parts`, zero `PropertyTable` probe on hit).
     #[inline(never)]
     pub(crate) fn fetch_prop_fast<const GUARDED: bool>(
         &mut self,
@@ -673,10 +680,7 @@ impl Machine<'_> {
         is_this: bool,
     ) -> Step {
         let position = *position;
-        let Some(site_cell) = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index())
-        else {
+        let Some(site_cell) = self.prop_site(position.frame.function, path) else {
             return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
         };
         let base = position.frame.base();
@@ -775,7 +779,7 @@ impl Machine<'_> {
         let function = position.frame.function;
         let destination = position.frame.base() + dst.index();
         let scope = self.fast_frame_scope(position.frame);
-        let cell = self.prop_sites_of(function).get(path.index());
+        let cell = self.prop_site(function, path);
         if let Some(cell) = cell
             && let last = cell.get()
             && !last.is_magic()
@@ -858,7 +862,7 @@ impl Machine<'_> {
         make(&mut quiet_env!(self, function), &object, name)
     }
 
-    /// Fast out-of-line `AssignProp` using `Machine`'s cached flat `prop_sites`
+    /// Fast out-of-line `AssignProp` using the file's flat `prop_sites`
     /// slice and direct slot access (zero `this_and_window_at`).
     #[inline(never)]
     pub(crate) fn assign_prop_fast<const GUARDED: bool>(
@@ -870,10 +874,7 @@ impl Machine<'_> {
         is_this: bool,
     ) -> Step {
         let position = *position;
-        let Some(site_cell) = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index())
-        else {
+        let Some(site_cell) = self.prop_site(position.frame.function, path) else {
             return self.fill_and_assign_prop::<GUARDED>(position, path, src);
         };
         let base = position.frame.base();
@@ -944,7 +945,7 @@ impl Machine<'_> {
         (receiver, src): (usize, Reg),
     ) -> Option<Option<Value>> {
         let function = position.frame.function;
-        let mut site = self.prop_sites_of(function).get(path.index())?.get();
+        let mut site = self.prop_site(function, path)?.get();
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver) else {
             return None;
         };
@@ -1036,7 +1037,7 @@ impl Machine<'_> {
         let function = position.frame.function;
         let base = position.frame.base();
         let scope = self.fast_frame_scope(position.frame);
-        let cell = self.prop_sites_of(function).get(path.index());
+        let cell = self.prop_site(function, path);
         if let Some(cell) = cell
             && let last = cell.get()
             && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
@@ -1087,7 +1088,7 @@ impl Machine<'_> {
         }
     }
 
-    /// Fast out-of-line `IncDecProp` using `Machine`'s cached flat `prop_sites`
+    /// Fast out-of-line `IncDecProp` using the file's flat `prop_sites`
     /// slice and direct slot access (zero `this_and_window_at`).
     #[inline(never)]
     pub(crate) fn inc_dec_prop_fast<const GUARDED: bool>(
@@ -1100,10 +1101,7 @@ impl Machine<'_> {
         is_this: bool,
     ) -> Step {
         let position = *position;
-        let Some(site_cell) = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index())
-        else {
+        let Some(site_cell) = self.prop_site(position.frame.function, path) else {
             return self.fill_and_inc_dec_prop::<GUARDED>(position, mode, dst, path);
         };
         let base = position.frame.base();
@@ -1153,7 +1151,7 @@ impl Machine<'_> {
         let base = position.frame.base();
         let scope = self.fast_frame_scope(position.frame);
         let function = position.frame.function;
-        let cell = self.prop_sites_of(function).get(path.index());
+        let cell = self.prop_site(function, path);
         if let Some(cell) = cell
             && let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver)
             && !(self.classes.has_lazy_objects && object.lazy().is_some())
@@ -1270,9 +1268,7 @@ impl Machine<'_> {
         scope: Option<ClassIndex>,
     ) -> Option<PropSite> {
         let (body, cache, facts) = self.code.function_parts(function);
-        let cell = cache
-            .prop_sites_slice(facts, body.paths.len())
-            .get(path.index())?;
+        let cell = cache.prop_site(facts, path)?;
         // A single property, or a property whose elements the path names
         // (`$this->items[$key]`): the site describes the property either way.
         let path_body = body.paths.get(path.index())?;
@@ -1369,14 +1365,13 @@ impl Machine<'_> {
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Step {
         let facts = self.code.facts(position.frame.function);
-        let function = self.code.function_of(facts);
-        let Some(path_body) = function.paths.get(path.index()) else {
+        let Some(path_body) = self.code.path(facts, path) else {
             return Step::Slow;
         };
         if let (
             base @ (PathBase::This { .. } | PathBase::Register(_)),
             [PathStep::Property(_), steps @ ..],
-        ) = (path_body.base, path_body.steps.as_slice())
+        ) = (path_body.base, path_body.steps)
             && !steps.is_empty()
         {
             let running = self.running(position, facts);
@@ -1393,7 +1388,7 @@ impl Machine<'_> {
                 return Step::Done(next);
             }
         }
-        self.fetch_other_path::<GUARDED>(instruction, position, (function, path_body))
+        self.fetch_other_path::<GUARDED>(instruction, position, path_body)
     }
 
     /// The rest of [`Machine::fetch_path`], out of its way.
@@ -1402,7 +1397,7 @@ impl Machine<'_> {
         &mut self,
         instruction: &phera_bytecode::Instruction,
         position: &Position,
-        (function, path_body): (&phera_bytecode::Function, &phera_bytecode::Path),
+        path_body: PathView<'_>,
     ) -> Step {
         let position = *position;
         let phera_bytecode::Instruction::Fetch {
@@ -1415,10 +1410,17 @@ impl Machine<'_> {
         };
         // What the steps below decline is asked for first: a decline costs
         // as much as a read.
-        let in_one_walk = match (path_body.base, path_body.steps.as_slice()) {
+        let in_one_walk = match (path_body.base, path_body.steps) {
             (PathBase::NamedStaticProperty { .. }, _) => {
                 let read = (destination, path, mode);
                 let step = self.fetch_static_property::<GUARDED>(&position, read);
+                if let Some(step) = step {
+                    return step;
+                }
+                false
+            }
+            (PathBase::GlobalNamed { .. }, _) => {
+                let step = self.fetch_global::<GUARDED>(position, destination, path_body, mode);
                 if let Some(step) = step {
                     return step;
                 }
@@ -1435,14 +1437,17 @@ impl Machine<'_> {
                 return step;
             }
         }
-        match (path_body.base, path_body.steps.as_slice()) {
+        // Only a read of a local asks for the function itself.
+        let code = self.code;
+        let function = || code.function(position.frame.function);
+        match (path_body.base, path_body.steps) {
             (PathBase::This { .. }, []) if mode == FetchMode::Read => {
                 return self.fetch_this(&position, destination);
             }
             (
                 PathBase::Register(register),
                 steps @ ([PathStep::Index(_)] | [PathStep::Index(_), PathStep::Index(_)]),
-            ) if (!function.dynamic_scope || register.index() >= function.locals.len())
+            ) if (!function().dynamic_scope || register.index() >= function().locals.len())
                 && let Some(Some(Value::Array(array))) = self
                     .registers
                     .stored_at(position.frame.base() + register.index())
@@ -1460,13 +1465,13 @@ impl Machine<'_> {
             {
                 // A quiet local followed by a null test and a clear only
                 // needs the discriminant. Do not retain the local for that test.
-                if !function.dynamic_scope
+                if !function().dynamic_scope
                     && mode != FetchMode::Empty
                     && let Some(next) = self.test_local_null(position, register, destination)
                 {
                     return Step::Done(next);
                 }
-                let Some(value) = self.quiet_local(position, register, function) else {
+                let Some(value) = self.quiet_local(position, register, function()) else {
                     return Step::Slow;
                 };
                 return self.store_path_read::<GUARDED>(position, destination, mode, value);
@@ -1557,17 +1562,17 @@ impl Machine<'_> {
         &mut self,
         position: Position,
         path: PathId,
-        path_body: &phera_bytecode::Path,
+        path_body: PathView<'_>,
         quiet: bool,
     ) -> Option<Value> {
         let function = position.frame.function;
-        let [PathStep::Property(_), indices @ ..] = path_body.steps.as_slice() else {
+        let [PathStep::Property(_), indices @ ..] = path_body.steps else {
             return None;
         };
         if indices.is_empty() || indices.len() >= MAX_CHAIN_STEPS {
             return None;
         }
-        let site_cell = self.prop_sites_of(function).get(path.index())?;
+        let site_cell = self.prop_site(function, path)?;
         let object = self.property_object(position, path_body.base)?;
         let address = SiteRecord::address(&object.class);
         let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_READABLE;

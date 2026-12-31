@@ -136,12 +136,14 @@ enum Place {
 /// The value as a `T`. A slot holds the type it was made for; if that were
 /// ever not so, it starts over with a fresh value instead of panicking.
 fn downcast_or_reset<T: Default + 'static>(slot: &mut Slot) -> &mut T {
-    if !slot.value.is::<T>() {
+    // The slot's own copy of the type is a plain read; each question to the
+    // value itself is an indirect call.
+    if slot.type_id != TypeId::of::<T>() {
         *slot = Slot::new::<T>();
     }
     match slot.value.downcast_mut::<T>() {
         Some(state) => state,
-        None => unreachable!("the slot was just checked to hold this type"),
+        None => unreachable!("a slot names the type of its value"),
     }
 }
 
@@ -300,7 +302,8 @@ impl RequestState {
         let copy_slot = |slot: &Slot, fork: &mut phera_value::Fork<'_>| {
             let make = registered(slot).ok_or(slot.name)?;
             Ok(make(slot.value.as_ref(), fork).map(|value| Slot {
-                type_id: slot.type_id,
+                // Of the value itself: `downcast_or_reset` relies on it.
+                type_id: value.as_ref().type_id(),
                 value,
                 name: slot.name,
                 fork: Some(make),
@@ -438,6 +441,25 @@ mod tests {
         let mut fork = phera_value::Fork::new(&ids, &NoNatives);
         let refused = state.fork(&forks, &mut fork).err().expect("refused");
         assert!(refused.ends_with("Hot"), "{refused}");
+    }
+
+    #[test]
+    fn a_fork_that_makes_another_type_starts_over() {
+        let mut state = RequestState::default();
+        state.slot_or_default::<Hot>().0 = 7;
+        state.get_or_default::<Cold>().0 = 5;
+        let forks: HashMap<TypeId, StateFork> = HashMap::from([
+            (
+                TypeId::of::<Hot>(),
+                (|_, _| Some(Box::new(Cold(1)))) as StateFork,
+            ),
+            (TypeId::of::<Cold>(), |_, _| Some(Box::new(Hot(2)))),
+        ]);
+        let ids = phera_value::ObjectIds::default();
+        let mut fork = phera_value::Fork::new(&ids, &NoNatives);
+        let mut copy = state.fork(&forks, &mut fork).expect("both have a fork");
+        assert_eq!(copy.slot_or_default::<Hot>(), &mut Hot(0));
+        assert_eq!(copy.get_or_default::<Cold>(), &mut Cold(0));
     }
 
     #[test]

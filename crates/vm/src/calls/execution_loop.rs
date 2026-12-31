@@ -23,7 +23,7 @@ mod debug_step;
 mod jit;
 mod range;
 
-use phera_bytecode::{BinaryOp, Instruction, Reg, RegisterSet, Target};
+use phera_bytecode::{BinaryOp, Instruction, PathId, Reg, RegisterSet, Target};
 use phera_extension_api::NativeError;
 use phera_value::Value;
 
@@ -204,12 +204,6 @@ pub(crate) struct Machine<'a> {
     /// (`Vm::copy_unset_properties`); the loop's clone leaves those to the VM.
     pub(super) unset_typed_properties:
         &'a foldhash::HashMap<u32, crate::magic_properties::UnsetProperties>,
-    /// The property sites of the function the last property op ran in, so
-    /// that the next op in the same function does not look them up. `None`
-    /// until a property op runs: a loop is entered for every slow
-    /// instruction (each step of a generator, for one), and an empty table
-    /// costs one store there.
-    pub(super) prop_sites: Option<(FunctionIndex, &'a [PropSiteCell])>,
     /// What decides whether `echo` in Tier 2 may collect its output; `None`
     /// under the debugger, which sees every write.
     pub(crate) echo: Option<crate::output::EchoGate<'a>>,
@@ -224,18 +218,15 @@ pub(crate) struct Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
-    /// The property sites of `function` (see [`Machine::prop_sites`]).
+    /// The property site of path `path` of `function`.
     #[inline(always)]
-    pub(super) fn prop_sites_of(&mut self, function: FunctionIndex) -> &'a [PropSiteCell] {
-        match self.prop_sites {
-            Some((cached, sites)) if cached == function => sites,
-            _ => {
-                let (body, cache, facts) = self.code.function_parts(function);
-                let sites = cache.prop_sites_slice(facts, body.paths.len());
-                self.prop_sites = Some((function, sites));
-                sites
-            }
-        }
+    pub(super) fn prop_site(
+        &self,
+        function: FunctionIndex,
+        path: PathId,
+    ) -> Option<&'a PropSiteCell> {
+        let facts = self.code.facts(function);
+        self.code.unit_cache(facts).prop_site(facts, path)
     }
 }
 
@@ -337,7 +328,6 @@ impl Vm {
                     reporter: &self.diagnostic_reporter,
                     output: &self.output_writer,
                 }),
-                prop_sites: None,
                 pending_error: None,
                 generator_releases: self.generator_releases.as_ref(),
                 natives: Natives {
