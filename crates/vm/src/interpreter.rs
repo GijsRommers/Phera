@@ -376,6 +376,14 @@ impl Vm {
         }
         if let Some(returned) = returned_hook {
             self.resume_property_hook(returned).await?;
+            // `$this->hooked[9]`: the read went on here, and its result waits
+            // for the handler of what it reported.
+            if !self.error_handlers.pending.is_empty() {
+                self.drain_error_handlers().await?;
+                if self.destructors_due() {
+                    Box::pin(self.run_destructors()).await?;
+                }
+            }
         }
         while self.native_loop_waits() {
             if !self.error_handlers.pending.is_empty() {
