@@ -15,7 +15,7 @@ use phera_bytecode::{
 };
 use phera_value::Value;
 
-use super::super::native::Native;
+use super::super::native::LoopCode;
 use super::*;
 
 /// A value and what is known about it. Kinds without a word have none.
@@ -182,7 +182,7 @@ pub(in super::super) fn build(
     ip: usize,
     whole: bool,
     trace: bool,
-) -> Option<(Loop, Native)> {
+) -> Option<(Loop, LoopCode)> {
     let (_, body) = host.running();
     if usize::from(body.registers) > REGISTERS {
         return None;
@@ -199,7 +199,7 @@ pub(in super::super) fn build(
     }
     let mut scratch = Clif::with_name_signature(
         UserFuncName::default(),
-        Native::loop_signature(CallConv::SystemV),
+        LoopCode::signature(CallConv::SystemV),
     );
     let plan = walk(host, &mut scratch, None, (ip, end), None, trace)?;
     if whole && !plan.complete {
@@ -213,7 +213,7 @@ pub(in super::super) fn build(
         return None;
     }
     let mut found = None;
-    let native = Native::compile_loop(|clif, config| {
+    let native = LoopCode::compile(|clif, config| {
         found = Some(walk(
             host,
             clif,
@@ -496,10 +496,22 @@ impl<'h> Walk<'h, '_> {
         let holds = reads
             .iter()
             .all(|&(cell, kind)| self.state.kinds[usize::from(cell)].is_none_or(|now| now == kind));
+        // A register that began the round with an object of the loop has the
+        // same one again. The code knows it by its number.
+        let objects = match &self.planned {
+            Some(planned) => &planned.objects,
+            None => &self.found.objects,
+        };
+        let stays = objects.iter().all(|&(source, id)| match source {
+            Source::This => true,
+            Source::Register(register) => {
+                self.state.kinds[register.index()].is_none_or(|now| now == Kind::Object(id))
+            }
+        });
         let first = !self.goes_round;
         let same =
             first || bits(writes).all(|cell| self.found.later[cell] == self.state.kinds[cell]);
-        if !holds || !same {
+        if !holds || !stays || !same {
             // Other kinds than the code is made for.
             self.leave(self.start);
             return;
@@ -1148,7 +1160,9 @@ impl<'h> Walk<'h, '_> {
         let (Some(planned), Some(config)) = (&self.planned, config) else {
             return Some(self.found);
         };
-        if planned.fields != self.found.fields
+        if planned.objects != self.found.objects
+            || planned.fields != self.found.fields
+            || !self.goes_round
             || planned.writes != self.found.writes
             || self.found.reads.len() != planned.reads.len()
             || self.found.later != planned.later

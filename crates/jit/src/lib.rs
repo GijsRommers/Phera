@@ -1388,17 +1388,34 @@ impl Exit {
     }
 }
 
+/// Each kind of native code with what it takes to run it.
+enum Made {
+    Region(native::Native),
+    /// Has no layout. Its code was made anew `versions` times for other kinds
+    /// of values.
+    Loop {
+        calls: loops::Loop,
+        native: native::LoopCode,
+        versions: u8,
+    },
+}
+
+impl Made {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Region(native) => native.bytes(),
+            Self::Loop { native, .. } => native.bytes(),
+        }
+    }
+}
+
 struct Body {
     site: usize,
     code: Code,
     start: usize,
     layout: Layout,
-    native: native::Native,
+    made: Made,
     slots: [u16; INPUTS],
-    /// Instead of a layout, for a loop with calls.
-    calls: Option<loops::Loop>,
-    /// How often its code was made anew for other kinds of values.
-    versions: u8,
 }
 
 impl Cache {
@@ -1443,7 +1460,7 @@ impl Cache {
         let index = self.index(dispatch, code, ip)?;
         let trace = self.trace;
         let cached = self.resident(index);
-        if cached && self.get(index, code, ip)?.calls.is_some() {
+        if cached && matches!(self.get(index, code, ip)?.made, Made::Loop { .. }) {
             return self.run_loop(exit, index, (code, ip), loops?, budget, name);
         }
         let window = &mut exit.window;
@@ -1520,15 +1537,16 @@ impl Cache {
                 start: ip,
                 layout: plan.layout,
                 slots: offsets,
-                native,
-                calls: None,
-                versions: 0,
+                made: Made::Region(native),
             })?
+        };
+        let Made::Region(native) = &body.made else {
+            return None;
         };
         let (result, cursor) =
             body.layout
                 .invoke(window, snapshot, budget as u64, |window, budget| {
-                    body.native.invoke(window, budget, slots)
+                    native.invoke(window, budget, slots)
                 })?;
         let next = result as u32 as usize;
         let effect = next == EFFECT;
@@ -1588,10 +1606,12 @@ impl Cache {
             code: code.clone(),
             start: ip,
             layout: Layout::default(),
-            native,
+            made: Made::Loop {
+                calls,
+                native,
+                versions,
+            },
             slots: [u16::MAX; INPUTS],
-            calls: Some(calls),
-            versions,
         })
         .is_some()
     }
@@ -1605,10 +1625,16 @@ impl Cache {
         budget: usize,
         name: &str,
     ) -> Option<()> {
-        let body = self.get(index, code, ip)?;
-        let versions = body.versions;
-        let calls = body.calls.as_ref()?;
-        let mut left = calls.run(&body.native, host, ip, budget);
+        let Made::Loop {
+            calls,
+            native,
+            versions,
+        } = &self.get(index, code, ip)?.made
+        else {
+            return None;
+        };
+        let versions = *versions;
+        let mut left = calls.run(native, host, ip, budget);
         if left.is_none() {
             // The kinds of the values have changed, or what is called.
             let complete = calls.complete;
@@ -1618,8 +1644,10 @@ impl Cache {
             }
             self.remove(index);
             if self.compile_loop(index, (code, ip), host, (complete, versions + 1), name) {
-                let body = self.get(index, code, ip)?;
-                left = body.calls.as_ref()?.run(&body.native, host, ip, budget);
+                let Made::Loop { calls, native, .. } = &self.get(index, code, ip)?.made else {
+                    return None;
+                };
+                left = calls.run(native, host, ip, budget);
             }
         }
         let left = left?;

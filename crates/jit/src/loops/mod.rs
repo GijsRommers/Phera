@@ -328,7 +328,7 @@ impl Loop {
     /// code is not made for what the VM holds now.
     pub(super) fn run(
         &self,
-        native: &super::native::Native,
+        native: &super::native::LoopCode,
         host: &dyn Host,
         ip: usize,
         budget: usize,
@@ -343,7 +343,7 @@ impl Loop {
                 ..Left::default()
             });
         }
-        let result = native.invoke_loop(&mut cells, budget as u64);
+        let result = native.invoke(&mut cells, budget as u64);
         let exit = &self.exits[result as usize & 0xffff];
         let later = result & (1 << 16) != 0;
         let mut left = Left {

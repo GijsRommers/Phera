@@ -202,7 +202,7 @@ impl Cache {
         if let Some(moved) = self.bodies.get(id) {
             self.sites[moved.site].body = id as u16 + 1;
         }
-        self.bytes -= old.native.bytes();
+        self.bytes -= old.made.bytes();
         old
     }
 
@@ -232,14 +232,14 @@ impl Cache {
             // swap_remove would keep cycling between the two newest bodies.
             self.hand += 1;
             if self.trace {
-                eprintln!("jit evict @{} {} bytes", old.start, old.native.bytes());
+                eprintln!("jit evict @{} {} bytes", old.start, old.made.bytes());
             }
             break;
         }
     }
 
     pub(super) fn insert(&mut self, body: Body) -> Option<&Body> {
-        let bytes = body.native.bytes();
+        let bytes = body.made.bytes();
         if bytes > self.byte_limit {
             return None;
         }

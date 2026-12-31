@@ -180,8 +180,16 @@ impl Machine<'_> {
             let Some(Value::Object(object)) = object else {
                 unreachable!("the loop does not change where its objects are");
             };
-            let stored = object.write_slot_plain_fast(slot.into(), value, false);
-            debug_assert!(stored.is_ok(), "a property that the loop has read");
+            // The entry looked at each property that the loop writes, also at
+            // one that it does not read: it has a slot of its own, a value and
+            // no reference. No PHP code has run since, so that is still so and
+            // nobody has borrowed the object.
+            if object
+                .write_slot_plain_fast(slot.into(), value, false)
+                .is_err()
+            {
+                unreachable!("the entry has found a value in this property");
+            }
         }
         for (register, value) in left.registers {
             let at = position.frame.base() + register.index();

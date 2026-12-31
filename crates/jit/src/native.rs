@@ -44,19 +44,20 @@ impl Drop for Owner {
     }
 }
 
-pub(super) struct Native {
+/// Native code for a loop that calls functions ([`super::loops`]). It is
+/// called in another way than a [`Native`], so it has a type of its own.
+pub(super) struct LoopCode {
     owner: Owner,
     entry: FuncId,
 }
 
-impl Native {
+impl LoopCode {
     pub fn bytes(&self) -> usize {
         self.owner.bytes
     }
 
-    /// What native code for a [`super::loops`] loop takes, its cells and the
-    /// work limit, and what it returns.
-    pub fn loop_signature(convention: CallConv) -> Signature {
+    /// It takes its cells and the work limit.
+    pub fn signature(convention: CallConv) -> Signature {
         let mut signature = Signature::new(convention);
         signature.params.extend([AbiParam::new(I64); 2]);
         signature.returns.push(AbiParam::new(I64));
@@ -64,7 +65,7 @@ impl Native {
     }
 
     /// Compiles what `emit` puts in a function with that signature.
-    pub fn compile_loop(
+    pub fn compile(
         emit: impl FnOnce(&mut Function, TargetFrontendConfig) -> Option<()>,
     ) -> Option<Self> {
         let builder = JITBuilder::with_flags(&[("opt_level", "speed")], default_libcall_names());
@@ -74,7 +75,7 @@ impl Native {
         };
         MODULES.fetch_add(1, Ordering::Relaxed);
         let module = owner.module.as_mut()?;
-        let signature = Self::loop_signature(module.target_config().default_call_conv);
+        let signature = Self::signature(module.target_config().default_call_conv);
         let entry = module.declare_anonymous_function(&signature).ok()?;
         let mut ctx = module.make_context();
         ctx.func.signature = signature;
@@ -86,15 +87,26 @@ impl Native {
         Some(Self { owner, entry })
     }
 
-    pub fn invoke_loop(&self, cells: &mut [u64; super::loops::CELLS], budget: u64) -> u64 {
+    pub fn invoke(&self, cells: &mut [u64; super::loops::CELLS], budget: u64) -> u64 {
         type Entry = extern "C" fn(*mut u64, u64) -> u64;
         let module = self.owner.module.as_ref().unwrap();
         let address = module.get_finalized_function(self.entry);
-        // Only a body of compile_loop is run this way. Its code addresses
-        // nothing but `cells`, at offsets below CELLS words.
-        // SAFETY: loop_signature is Entry's exact ABI, the borrowed owner keeps the code mapped and no address is kept.
+        // Every LoopCode comes from compile, which gives it this signature.
+        // `emit` addresses nothing but `cells`, at offsets below CELLS words.
+        // SAFETY: signature is Entry's exact ABI, the borrowed owner keeps the code mapped and no address is kept.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         entry(cells.as_mut_ptr(), budget)
+    }
+}
+
+pub(super) struct Native {
+    owner: Owner,
+    entry: FuncId,
+}
+
+impl Native {
+    pub fn bytes(&self) -> usize {
+        self.owner.bytes
     }
 
     pub fn compile(plan: &Plan<'_>, window: &Window) -> Option<Self> {

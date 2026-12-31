@@ -52,6 +52,42 @@ function hands(Acc $p, Acc $q, int $n) {
     for ($i = 0; $i < $n; $i++) { $h->add(1); $h = $p; $h->n += 2; $s += $p->get(); $old = $h; $same = $old === $p; }
     return [$s, $p->n, $q->n, $same, $h === $q];
 }
+// Another object, or none, is in the variable when the next round begins.
+function swapped(Acc $a, Acc $b, int $n) {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s = ($s * 3 + $a->get()) % 10007; $t = $a; $a = $b; $b = $t; }
+    return [$s, $a->n, $b->n];
+}
+function moved(Acc $a, Acc $b, int $n) {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s += $a->get(); $a = $b; }
+    return [$s, $a === $b];
+}
+function rotated(Acc $a, Acc $b, Acc $c, int $n) {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s = ($s * 3 + $a->add(1)) % 10007; $a->n += 2; $t = $a; $a = $b; $b = $c; $c = $t; }
+    return [$s, $a->n, $b->n, $c->n];
+}
+function sometimes(Acc $a, Acc $b, int $n) {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s = ($s * 3 + $a->add(1)) % 10007; if ($i % 90 === 89) { $t = $a; $a = $b; $b = $t; $a->n += 5; } }
+    return [$s, $a->n, $b->n];
+}
+function restarts(Acc $a, Acc $b, int $n) {
+    $s = 0;
+    for ($i = 0; $i < $n; $i++) { $s = ($s * 3 + $a->add(1)) % 10007; if ($i % 90 !== 89) continue; $t = $a; $a = $b; $b = $t; }
+    return [$s, $a->n, $b->n];
+}
+function drops(Acc $b, int $n, int $at) {
+    $s = 0; $a = $b;
+    for ($i = 0; $i < $n; $i++) { if ($a) $s += $a->get(); $s += $b->get(); if ($i === $at) $a = null; }
+    return [$s, $a];
+}
+function dropped(Acc $b, int $n) {
+    $s = 0; $a = $b;
+    for ($i = 0; $i < $n; $i++) { if ($a) $s += $a->get() + 1; $a = null; $s += $b->get(); }
+    return [$s, $a];
+}
 function statics(int $n) {
     $s = 0; $i = 0;
     while ($i < $n) { $s = plus($s, Acc::mask($i)); $s += twiceplus($i) - twiceplus($i, 1); ++$i; if ($i % 3 === 0) continue; $s -= Acc::low($s); }
@@ -145,6 +181,13 @@ foreach ([200, 300, 301, 1000, 1001, 40000] as $n) {
     show('peers', fn() => peers(new Acc, new Sub, $n));
     $p = new Acc; show('hands same', fn() => hands($p, $p, $n));
     show('hands other', fn() => hands(new Acc, new Sub, $n));
+    // Something else holds the objects too.
+    [$x, $y, $z] = [new Acc, new Sub, new Acc]; $x->n = 1; $y->n = 1000; $z->n = 77;
+    show('swapped', fn() => swapped($x, $y, $n)); show('swapped odd', fn() => swapped($x, $y, $n + 1));
+    show('moved', fn() => moved($x, $y, $n)); show('moved same', fn() => moved($x, $x, $n));
+    show('rotated', fn() => rotated($x, $y, $z, $n)); show('sometimes', fn() => sometimes($x, $y, $n));
+    show('restarts', fn() => restarts($x, $y, $n)); show('dropped', fn() => dropped($x, $n));
+    show('drops', fn() => drops($x, $n, $n - 9)); show('all', fn() => [$x->n, $y->n, $z->n]);
     show('statics', fn() => statics($n));
     show('breaks', fn() => breaks(new Acc, $n, $n - 3));
     show('overflows', fn() => overflows(new Acc, $n, PHP_INT_MAX - 100));
