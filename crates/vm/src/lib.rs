@@ -10,7 +10,7 @@ use phera_value::{PhpArray, Value};
 pub use native_functions::{native_class_constant, native_function, native_parameters};
 pub use native_tables::NativeTables;
 pub use snapshot::WarmupSink;
-pub use snapshot::{BootOutcome, Snapshot, SnapshotMode};
+pub use snapshot::{BootOutcome, PrefixPlace, Snapshot, SnapshotMode};
 
 use crate::calls::frame::{Frame, FrameView};
 use crate::path::AccessPath;

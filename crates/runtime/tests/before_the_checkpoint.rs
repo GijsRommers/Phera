@@ -175,6 +175,42 @@ async fn callbacks_of_built_in_functions() {
     ends("$r = call_user_func('hrtime', true);").await;
 }
 
+/// What ends the checkpoint can be inside a call that the copy cannot hold.
+/// The second request then takes the copy just before that call.
+#[tokio::test]
+async fn an_end_inside_a_call_keeps_the_steps_before_it() {
+    for code in [
+        "$now = array_map('hrtime', [true]);",
+        "$now = array_map(fn ($n) => hrtime($n), [true]);",
+        "$now = array_map(function ($n) { return array_map('hrtime', [$n]); }, [true]);",
+        "spl_autoload_register(function ($name) {
+             hrtime(true);
+             if ($name === 'Late') { class_alias('Part1', $name); }
+         });
+         $r[] = get_class(new Late);",
+        "$zero = 0;
+         try { $r[] = 1 % $zero; } catch (DivisionByZeroError $e) { $r[] = $e->getMessage(); }",
+    ] {
+        let dir = site("$r = ['boot'];");
+        std::fs::write(dir.path().join("after.php"), format!("<?php {code}")).unwrap();
+        let worker = Runtime::new().web_worker(0);
+        let mut first = String::new();
+        for n in 1..=4 {
+            let got = answer(&worker, dir.path(), n).await;
+            if let Some(php) = php(dir.path(), n) {
+                assert_eq!(got, php, "PHP, request {n}: {code}");
+            }
+            let text = got.strip_suffix(&format!(" {n}")).expect(&got).to_owned();
+            if n == 1 {
+                first = text;
+            } else {
+                assert_eq!(text, first, "request {n}: {code}");
+                assert!(covers(&worker, dir.path()), "request {n}: {code}");
+            }
+        }
+    }
+}
+
 /// A failure of a `DependsOn::Success` function is also in the extension's
 /// state, which the checkpoint does not have.
 #[tokio::test]

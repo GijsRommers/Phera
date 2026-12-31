@@ -32,6 +32,13 @@ pub(super) struct Probe {
     active: bool,
     next_fallback: usize,
     captured: Option<Checkpoint>,
+    /// Where an earlier observation found that the copy should be.
+    copy_at: Option<PrefixPlace>,
+    /// The instructions before which a copy was possible, in the order in
+    /// which they ran, and the step of the last one.
+    places: Vec<usize>,
+    last_place: usize,
+    lost: Option<PrefixPlace>,
     dependencies: Dependencies,
     pending: Option<Pending>,
     /// Set while a function runs whose registration says that it uses no
@@ -46,10 +53,22 @@ pub(super) struct Probe {
     sends_input: bool,
 }
 
+/// An instruction and how many times it has been reached, see
+/// [`Vm::prefix_lost`]. Not a number of steps: a file that only declares
+/// classes takes fewer of them once the worker knows it.
+#[derive(Clone, Copy)]
+pub struct PrefixPlace {
+    /// Its address. The worker keeps the code between two requests. After an
+    /// edit the address can mean nothing, or something else.
+    instruction: usize,
+    visit: usize,
+}
+
 // Paths and dependency checks are append-only during observation. A saved
 // VM must be paired with exactly the evidence collected up to its IP.
 struct Checkpoint {
     copy: Snapshot,
+    step: usize,
     paths: usize,
     checks: usize,
 }
@@ -59,12 +78,14 @@ const INPUTS: [&str; 6] = ["_SERVER", "_GET", "_POST", "_COOKIE", "_REQUEST", "_
 impl Vm {
     /// Start with the worker's pre-request extension state for the copy.
     /// `is_request_key` says which keys of `$_SERVER` a request can fill; the
-    /// others hold the worker's environment.
+    /// others hold the worker's environment. `copy_at` is what
+    /// [`Vm::prefix_lost`] said after an earlier request.
     pub fn track_prefix(
         &mut self,
         clean: RequestState,
         entry: PathBuf,
         is_request_key: fn(&[u8]) -> bool,
+        copy_at: Option<PrefixPlace>,
     ) {
         self.snapshot.prefix = Some(Box::new(Probe {
             clean,
@@ -73,6 +94,10 @@ impl Vm {
             active: true,
             next_fallback: 0,
             captured: None,
+            copy_at,
+            places: Vec::new(),
+            last_place: 0,
+            lost: None,
             dependencies: Default::default(),
             pending: None,
             state_uses: None,
@@ -86,14 +111,42 @@ impl Vm {
         self.snapshot.prefix.as_ref().is_some_and(|p| p.active)
     }
 
+    /// Ends the observation in the middle of a step.
     pub(crate) fn cancel_prefix(&mut self) {
-        if let Some(probe) = self.snapshot.prefix.as_mut()
-            && probe.captured.is_some()
-        {
+        if let Some(probe) = self.snapshot.prefix.as_mut() {
             probe.active = false;
-        } else {
-            self.snapshot.prefix = None;
+            let copied = probe.captured.as_ref().map(|copy| copy.step);
+            if copied.is_none_or(|step| step < probe.last_place) {
+                probe.lost = probe.places.last().map(|&instruction| PrefixPlace {
+                    instruction,
+                    visit: probe.places.iter().filter(|&&p| p == instruction).count(),
+                });
+            }
         }
+    }
+
+    /// Ends the observation where a copy was possible, or not wanted.
+    fn finish_prefix(&mut self) {
+        if let Some(probe) = self.snapshot.prefix.as_mut() {
+            probe.active = false;
+        }
+    }
+
+    /// The place at which the copy should have been taken. What ended the
+    /// observation can be inside a callback of a built-in function, an
+    /// autoloader or an instruction that throws:
+    ///
+    /// ```php
+    /// $config = array_map(fn ($part) => $part->load(time()), $parts);
+    /// ```
+    ///
+    /// The copy cannot hold the frame of `array_map`, and the step before it
+    /// is over. Taking a copy before every such call would cost more than it
+    /// brings, so the next request takes it: it does the same up to there. If
+    /// it does not after all, the copy is taken somewhere else, at a step that
+    /// was observed like any other.
+    pub fn prefix_lost(&self) -> Option<PrefixPlace> {
+        self.snapshot.prefix.as_ref()?.lost
     }
 
     /// The selected include paths still need revision checks by the runtime.
@@ -103,6 +156,7 @@ impl Vm {
             mut copy,
             paths,
             checks,
+            ..
         } = p.captured?;
         p.paths.truncate(paths);
         p.dependencies.truncate(paths, checks);
@@ -125,11 +179,23 @@ impl Vm {
             let frame = self
                 .current()
                 .ok_or_else(|| internal_error!("missing prefix frame"))?;
-            let instruction = *frame
+            let instruction = frame
                 .function()
                 .instructions
                 .get(frame.ip())
                 .ok_or_else(|| internal_error!("invalid IP"))?;
+            let place = std::ptr::from_ref(instruction).addr();
+            let instruction = *instruction;
+            let can_copy = stop == 0 && !sent_input && !self.inside_a_call();
+            let at_copy = can_copy
+                && probe
+                    .copy_at
+                    .as_mut()
+                    .filter(|at| at.instruction == place)
+                    .is_some_and(|at| {
+                        at.visit = at.visit.saturating_sub(1);
+                        at.visit == 0
+                    });
             let clean = self.diagnostic_reporter.raised == 0
                 && probe
                     .pending
@@ -156,25 +222,35 @@ impl Vm {
                 || probe.dependencies.full()
                 || probe.steps >= 100_000
                 || probe.paths.len() > 256
+                || at_copy
                 || !self.prefix_instruction(instruction, &mut probe)
             {
-                if clean && stop == 0 && !sent_input {
+                let copies = clean && can_copy;
+                if copies {
                     self.capture_prefix(&mut probe);
                 }
                 self.snapshot.prefix = Some(probe);
-                self.cancel_prefix();
+                if copies {
+                    self.finish_prefix();
+                } else {
+                    self.cancel_prefix();
+                }
                 return self.run_batch(stop, work);
             }
             // An autoloader can stop inside a callback. Native iterators and
             // caught exceptions can leave uncopyable roots. Keep one fallback.
             // Back off after a failed copy so an uncopyable root in a loop
             // cannot trigger a graph traversal on every iteration.
-            if stop == 0
+            if can_copy
                 && probe.captured.is_none()
                 && probe.steps >= probe.next_fallback
                 && self.prefix_boundary(instruction)
             {
                 self.capture_prefix(&mut probe);
+            }
+            if can_copy {
+                probe.places.push(place);
+                probe.last_place = probe.steps;
             }
             probe.steps += 1;
             let scratch = self.input_scratch(instruction);
@@ -205,7 +281,7 @@ impl Vm {
             }
             if let Some(exit) = exit {
                 if stop == 0 && matches!(exit, BatchExit::Returned(_)) {
-                    self.cancel_prefix();
+                    self.finish_prefix();
                 }
                 return Ok(exit);
             }
@@ -325,6 +401,16 @@ impl Vm {
         }
     }
 
+    /// Whether something waits for the running code that a copy cannot hold.
+    /// `array_map` runs a PHP callback in the same loop as its caller, and
+    /// only its callback site tells.
+    fn inside_a_call(&self) -> bool {
+        !self.closure_captures.is_empty()
+            || !self.native_callback_sites.is_empty()
+            || self.pending_dimension.is_some()
+            || self.initializer_class.is_some()
+    }
+
     /// Never retain HTTP inputs, including the filter extension's copies.
     /// The table keeps its vacant slots so global iteration order survives.
     /// Resume has no synthetic return value and uses the unadvanced IP.
@@ -334,10 +420,6 @@ impl Vm {
         // the same minimum for each native lookup the fork must repeat.
         if (self.code.units_len() < 8
             && probe.steps < 128 * probe.dependencies.realpath_calls().max(1))
-            || !self.closure_captures.is_empty()
-            || !self.native_callback_sites.is_empty()
-            || self.pending_dimension.is_some()
-            || self.initializer_class.is_some()
             || !INPUTS.iter().all(|key| {
                 // Reading `$_SERVER['KEY']` puts the table in a cell.
                 self.globals
@@ -371,6 +453,7 @@ impl Vm {
         if let Ok(copy) = copy {
             probe.captured = Some(Checkpoint {
                 copy,
+                step: probe.steps,
                 paths: probe.paths.len(),
                 checks: probe.dependencies.checks(),
             });
