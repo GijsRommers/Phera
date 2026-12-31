@@ -169,6 +169,11 @@ impl Buffers {
         self.stack.len()
     }
 
+    /// Whether flushing the buffers calls a callback.
+    pub(crate) fn have_callbacks(&self) -> bool {
+        self.stack.iter().any(|buffer| buffer.callback.is_some())
+    }
+
     /// Returns false when the bytes have reached the bottom of the stack.
     /// Whether a write goes into a buffer as plain bytes, with nothing run
     /// or flushed because of it: no handler is running, and the buffer a

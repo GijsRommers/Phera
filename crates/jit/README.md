@@ -1,9 +1,12 @@
 # Phera runtime JIT
 
 The CLI enables the VM's `runtime-jit` feature on x86-64 and AArch64 with
-64-bit pointers. It works for scripts and each worker of `phera serve`.
-`PHERA_JIT=0` disables runtime compilation. `PHERA_JIT_TRACE=1` writes
-compilation times, exits, evictions and rejected hot positions to stderr. With the
+64-bit pointers. It is on for scripts. The workers of `phera serve`
+compile only with `PHERA_JIT=1`, because on web pages the attempts cost
+more than the compiled code saves
+([decision](../../docs/decisions/2026-12-30-the-server-compiles-only-when-asked.md)).
+`PHERA_JIT=0` disables runtime compilation everywhere.
+`PHERA_JIT_TRACE=1` writes compilation times, exits, evictions and rejected hot positions to stderr. With the
 JIT disabled the worker skips runtime candidate selection, and ordinary
 Tier 2 transitions bypass the native call boundary. An embedded AOT
 image can still supply its own compiled entries.

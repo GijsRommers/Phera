@@ -703,7 +703,8 @@ impl Runtime {
             && form_warning.is_none()
             && self.image.is_none()
             && self.native_registry.is_none()
-            && self.include_policy.validate_timestamps
+            // Without stamps, only an ordinary include can look a path up again.
+            && (self.include_policy.validate_timestamps || !self.include_policy.revalidate_path)
             && self.debug.is_none()
             && !self.entry_scripts.contains_key(script)
             && !worker.snapshots.knows(script);
@@ -814,7 +815,9 @@ impl Runtime {
                 if !vm.snapshot_called()
                     && let Some(prefix) = vm.take_prefix()
                 {
-                    worker.prefix.publish(script, prefix, worker);
+                    worker
+                        .prefix
+                        .publish(script, prefix, worker, self.include_policy);
                 }
             }
             Err(error) => {
