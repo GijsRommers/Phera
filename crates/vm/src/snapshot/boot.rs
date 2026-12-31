@@ -90,15 +90,30 @@ impl CodeRecycle {
         {
             return;
         }
+        // A panic can leave a table half changed.
+        if std::thread::panicking() {
+            return;
+        }
         let new_functions = code.names.user_len() != self.user_functions;
-        code.rollback_to_snapshot(
+        let edited_file = code.rollback_to_snapshot(
             self.units_len,
             self.functions_len,
             &self.trait_names,
             (self.user_functions, new_functions),
             classes,
-            classes.aliases_len() != self.aliases_len,
+            (
+                self.declared_classes,
+                classes.aliases_len() != self.aliases_len,
+            ),
         );
+        if edited_file {
+            // The old compile would live on in the tables that wait.
+            for tables in pool.iter_mut() {
+                tables
+                    .code
+                    .forget_files_aside(self.units_len, self.functions_len);
+            }
+        }
         let placeholder = code.detached();
         let recycled_code = std::mem::replace(code, placeholder);
         let local_classes =

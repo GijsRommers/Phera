@@ -1326,7 +1326,7 @@ impl Machine<'_> {
             }
         }
         cell.set(site);
-        cache.note_classes(self.classes, crate::unit_caches::classes_of(object, scope));
+        cache.note_receiver(self.classes, crate::unit_caches::classes_of(object, scope));
         Some(site)
     }
 
