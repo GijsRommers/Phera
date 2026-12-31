@@ -908,3 +908,36 @@ async fn dynamic_instanceof_uses_linked_classes_without_autoload() {
         assert!(includes_marker(&worker, root));
     }
 }
+
+#[tokio::test]
+async fn a_shared_class_keeps_the_parent_it_was_linked_with() {
+    // Linking `Base` raises a deprecation, so each request links it itself.
+    let (dir, worker) = site(
+        r#"
+        $warnings = 0;
+        set_error_handler(function () use (&$warnings) { $warnings++; return true; });
+        require __DIR__."/base{$_GET['q']}.php";
+        require __DIR__.'/child.php';
+        echo (new Child)->tell(), '|', get_parent_class('Child')::KIND, '|', $warnings;
+    "#,
+    );
+    let root = dir.path();
+    std::fs::write(
+        root.join("base1.php"),
+        "<?php trait Tells { function tell() { return 'trait'; } }
+        class Base implements Countable { use Tells; const KIND = 'one'; function count() {} }",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("base2.php"),
+        "<?php class Base implements Countable { const KIND = 'two'; function count() {}
+        function tell() { return 'own'; } }",
+    )
+    .unwrap();
+    std::fs::write(root.join("child.php"), "<?php class Child extends Base {}").unwrap();
+    for n in [1, 1, 2, 2, 1, 2, 1, 1] {
+        let expected = ["trait|one|1", "own|two|1"][n as usize - 1];
+        assert_eq!(answer(&worker, root, n).await, expected);
+    }
+    drop(checkpoint(&worker, root));
+}
