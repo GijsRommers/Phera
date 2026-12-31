@@ -389,6 +389,60 @@ fn observe(object: &Object, landing: &Landing) -> Observed {
     .unwrap_or(Observed::Declined)
 }
 
+/// Where a generator is that a loop is to walk from its start.
+pub(crate) enum FirstRun {
+    /// It has not started.
+    Pending,
+    /// It waits in its first `yield`.
+    Over,
+}
+
+/// `None` for an object that is not a generator, and for one that `foreach`
+/// refuses: it has ended, went on past its first `yield`, or runs now.
+pub(crate) fn first_run(object: &Object) -> Option<FirstRun> {
+    if !super::generator_object(object) {
+        return None;
+    }
+    match observe(object, &Landing::Start) {
+        Observed::Created => Some(FirstRun::Pending),
+        Observed::Element(_) => state(object, |generator| generator.first_yield)
+            .unwrap_or(false)
+            .then_some(FirstRun::Over),
+        Observed::Ended | Observed::Declined => None,
+    }
+}
+
+/// What a loop walks once `generator` has run to its first `yield` for it.
+pub(crate) fn walk_started(generator: &Shared<Object>) -> Walked {
+    match super::class::Cursor::open(generator.clone(), false) {
+        Ok(cursor) => Walked::Traversal {
+            cursor: Box::new(cursor),
+            mode: TraversalMode::Generator,
+        },
+        // It ended without an element.
+        Err(_) => Walked::Nothing,
+    }
+}
+
+impl Vm {
+    /// `IterStart` in a request without a generator so far, over an object
+    /// whose `getIterator()` is one: prepares the request for generators, so
+    /// that the loop can run the instruction. `false` for any other loop.
+    pub(crate) fn expects_first_generator(&mut self, source: Reg) -> Result<bool, NativeError> {
+        if self.generator_releases.is_some() {
+            return Ok(false);
+        }
+        let Value::Object(object) = self.get(source) else {
+            return Ok(false);
+        };
+        if object.lazy().is_some() || generated_iterator(&self.code, &object).is_none() {
+            return Ok(false);
+        }
+        self.generator_releases()?;
+        Ok(true)
+    }
+}
+
 impl Machine<'_> {
     /// Whether a generator's frame may go on the stack here. The debugger
     /// has its own way to stop in one. PHP resumes a generator on its native
@@ -492,14 +546,10 @@ impl Machine<'_> {
             return Step::Slow;
         }
         let object = object.clone();
-        let created = match observe(&object, &Landing::Start) {
-            Observed::Created => true,
-            Observed::Element(_)
-                if state(&object, |generator| generator.first_yield).unwrap_or(false) =>
-            {
-                false
-            }
-            _ => return Step::Slow,
+        let created = match first_run(&object) {
+            Some(FirstRun::Pending) => true,
+            Some(FirstRun::Over) => false,
+            None => return Step::Slow,
         };
         let Ok(cursor) = super::class::Cursor::open(object.clone(), false) else {
             return Step::Slow;
@@ -627,7 +677,12 @@ impl Machine<'_> {
     }
 
     /// Runs a generator that has not started, for a frame that goes on at `ip`.
-    fn run_to_first_yield(&mut self, ip: usize, object: Shared<Object>, landing: Landing) -> Step {
+    pub(crate) fn run_to_first_yield(
+        &mut self,
+        ip: usize,
+        object: Shared<Object>,
+        landing: Landing,
+    ) -> Step {
         self.publish(ip);
         let started = state(&object, |generator| {
             generator.first_yield = true;

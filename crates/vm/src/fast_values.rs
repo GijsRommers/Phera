@@ -789,7 +789,7 @@ pub(crate) fn string_offset_element(bytes: &[u8], key: &Value, quiet: bool) -> O
         .ok()
         .and_then(|pos| bytes.get(pos))
     {
-        Some(&byte) => Some(Value::from(vec![byte])),
+        Some(byte) => Some(Value::from_bytes(std::slice::from_ref(byte))),
         None if quiet => Some(Value::Null),
         None => None,
     }

@@ -153,6 +153,11 @@ impl Vm {
                 matches!(levels, None | Some(Value::Int(_)))
                     && match callback {
                         Some(Value::Null | Value::Object(_)) => true,
+                        // The name of a function: `'Log::write'` names a
+                        // class, which may have to be loaded.
+                        Some(name @ (Value::String(_) | Value::InternedStr(_))) => name
+                            .as_str_bytes()
+                            .is_some_and(|name| !name.contains(&b':')),
                         // `[$object, 'parent::method']` is deprecated, which
                         // the handler before this one hears first.
                         Some(Value::Array(parts)) => {

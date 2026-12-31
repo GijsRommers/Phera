@@ -178,7 +178,7 @@ impl Vm {
     /// first, until a pass changes nothing.
     async fn destroy_globals(&mut self) -> Result<(), NativeError> {
         self.run_destructors().await?;
-        if !self.end_phases_have_work() {
+        if !self.end_phases_have_work() && !self.output_writer.buffers.have_callbacks() {
             return Ok(());
         }
         loop {
@@ -194,21 +194,24 @@ impl Vm {
     }
 
     /// Whether the destructor phases can do anything: some object has a
-    /// destructor due, or a generator exists (destroying one runs its
-    /// `finally` blocks).
+    /// destructor due, or a generator is alive (destroying one runs its
+    /// `finally` blocks). Two counters, however many objects there are.
+    ///
+    /// Without such work, only the callback of an output buffer can see that
+    /// the globals of phase 2 are gone.
     fn end_phases_have_work(&self) -> bool {
-        self.object_ids.has_due() || self.generator_releases.is_some()
+        self.object_ids.has_due() || self.generators_alive()
     }
 
     /// Phase 3: every object whose destructor has not run, by id, including
-    /// objects created meanwhile.
+    /// objects created meanwhile. It ends with the last destructor and the
+    /// last generator: a framework keeps thousands of objects without either.
     async fn destroy_remaining_objects(&mut self) -> Result<(), NativeError> {
-        if !self.end_phases_have_work() {
-            return Ok(());
-        }
         self.classes.ids().stop_reuse();
         let mut index = 0;
-        while let Some(object) = self.classes.objects.get(index) {
+        while self.end_phases_have_work()
+            && let Some(object) = self.classes.objects.get(index)
+        {
             index += 1;
             let Some(object) = object.upgrade() else {
                 continue;
