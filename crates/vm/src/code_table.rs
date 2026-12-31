@@ -153,6 +153,8 @@ pub(crate) struct CodeTable {
     /// (`UnitMetadata::id`): its position in `units` plus one, with [`ASIDE`]
     /// if only an earlier request loaded it, 0 if none has.
     slots: Vec<u32>,
+    /// How many files of `units` have [`ASIDE`] set.
+    aside: usize,
     /// Whether the request loaded another compile of a file in `units` that
     /// an earlier one left there: the file was edited.
     replaced_file: bool,
@@ -247,6 +249,7 @@ impl CodeTable {
             worker: worker.clone(),
             leases: vec![crate::worker_code::Leases::new(worker)],
             slots: Vec::new(),
+            aside: 0,
             replaced_file: false,
             forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
@@ -966,12 +969,14 @@ impl CodeTable {
                 }
             }
         }
+        self.aside = self.units.len() - units_len;
     }
 
     /// Drops the files that earlier requests loaded, beyond the snapshot's
     /// `units_len`, with every cell that names a class of theirs, and the
     /// functions beyond its `functions_len`.
     pub(crate) fn forget_files_aside(&mut self, units_len: usize, functions_len: usize) {
+        self.aside = 0;
         self.functions.truncate(functions_len);
         self.cold.truncate(functions_len);
         for loaded in self.units.drain(units_len..) {
@@ -1005,6 +1010,7 @@ impl CodeTable {
             return None;
         }
         *slot = index + 1;
+        self.aside -= 1;
         Some(UnitIndex(index))
     }
 
@@ -1053,6 +1059,7 @@ impl CodeTable {
             worker: self.worker.clone(),
             leases: Vec::new(),
             slots: Vec::new(),
+            aside: 0,
             replaced_file: false,
             forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
@@ -1126,9 +1133,12 @@ impl CodeTable {
 
     /// The entry of a file that no request of this table loaded before.
     fn add_unit(&mut self, unit: &Arc<CompiledUnit>, parts: &LoadParts, numbered: bool) {
-        let known = |loaded: &LoadedUnit| loaded.unit.file == unit.file && self.is_aside(loaded);
-        self.replaced_file |= self.forked && self.units.iter().any(known);
+        // The code of an `eval()` has no metadata and is never set aside.
         if let Some(metadata) = &unit.metadata {
+            if self.aside > 0 {
+                let edited = |old: &LoadedUnit| old.unit.file == unit.file && self.is_aside(old);
+                self.replaced_file |= self.units.iter().any(edited);
+            }
             // A copy of a numbered file: its classes do not last either.
             self.replaced_file |= !numbered;
             let id = metadata.id as usize;
@@ -2075,6 +2085,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 .chain([crate::worker_code::Leases::new(&self.worker)])
                 .collect(),
             slots: self.slots.clone(),
+            aside: 0,
             replaced_file: false,
             forked: true,
             sites: std::cell::RefCell::new(Vec::new()),

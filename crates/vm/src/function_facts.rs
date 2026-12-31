@@ -373,11 +373,39 @@ impl FunctionFacts {
     /// Makes the record of a function that an earlier request loaded what it
     /// was before that request ran it: a function of file `unit`, of no class
     /// until its class is declared.
+    ///
+    /// It names every field, so that a new one has to be sorted in here: what
+    /// a request can change is written again, and the rest stays.
     pub(crate) fn renew(&mut self, unit: UnitIndex) {
-        debug_assert_eq!(self.bound_groups.get(), 0, "only a snapshot fills it");
-        self.unit = unit;
-        self.class = ClassIndex::INVALID;
-        self.fast_state.set(self.fast_candidate.first_state());
+        let Self {
+            unit: file,
+            class,
+            fast_candidate,
+            fast_state,
+            bound_groups,
+            // Only facts about the code are added while requests run
+            // (`CALL_BODY_SEEN`, `CALL_SHORT_BODY`). They stay true.
+            call_flags: _,
+            instructions: _,
+            local: _,
+            unit_first: _,
+            registers: _,
+            parameters: _,
+            required: _,
+            typed: _,
+            special: _,
+            first_site: _,
+            first_path: _,
+            return_mask: _,
+            shape: _,
+            leaf: _,
+        } = self;
+        *file = unit;
+        *class = ClassIndex::INVALID;
+        // Also a function that Tier 2 gave up on, or left to rest, gets its
+        // chance again, as when each request made its own record.
+        fast_state.set(fast_candidate.first_state());
+        debug_assert_eq!(bound_groups.get(), 0, "only a snapshot fills it");
     }
 
     /// Whether every declared parameter takes a copy of its argument (none
@@ -671,5 +699,91 @@ impl FunctionFacts {
             by_reference: signature.by_reference,
         };
         (hot, cold)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Every field of a record, by name. `CALL_BODY_SEEN` and
+    /// `CALL_SHORT_BODY` are left out: they may outlive a request.
+    fn fields(facts: &FunctionFacts) -> Vec<(&'static str, String)> {
+        macro_rules! list {
+            ($($name:ident),*) => {{
+                let FunctionFacts { instructions, call_flags, $($name),* } = facts;
+                let kept = FunctionFacts::CALL_BODY_SEEN | FunctionFacts::CALL_SHORT_BODY;
+                vec![
+                    ("instructions", format!("{:p}", instructions.as_ref())),
+                    ("call_flags", format!("{:?}", call_flags.get() & !kept)),
+                    $((stringify!($name), format!("{:?}", $name))),*
+                ]
+            }};
+        }
+        list!(
+            unit,
+            local,
+            unit_first,
+            registers,
+            parameters,
+            required,
+            typed,
+            special,
+            first_site,
+            first_path,
+            return_mask,
+            shape,
+            bound_groups,
+            fast_candidate,
+            fast_state,
+            leaf,
+            class
+        )
+    }
+
+    /// `renew` gives a file's next request the record that loading the file
+    /// for the first time gives, whatever the last request did.
+    #[test]
+    fn a_renewed_record_is_like_a_new_one() {
+        let php = r#"<?php
+            class Post {
+                public $title = 'a';
+                function title() { return $this->title; }
+                function sum(int $n, &$out, ...$more): int {
+                    for ($i = 0; $i < $n; $i++) $out += $i;
+                    return $out;
+                }
+            }
+            function first($a, $b = 1) { return $a; }
+            function smaller($a, $b) { return $a['n'] <=> $b['n']; }
+            foreach ([1, 2] as $n) { strlen($n); }
+        "#;
+        let unit = Arc::new(phera_compiler::compile(php, "post.php").unwrap());
+        let mut code = crate::code_table::CodeTable::default();
+        let first = code.load(&unit);
+        let mut states = Vec::new();
+        for number in 0..=unit.functions.len() as u32 {
+            let new = code.facts(FunctionIndex(first.0 + number)).clone();
+            for state in [
+                FastState::Active,
+                FastState::Resting,
+                FastState::Disabled,
+                new.fast_state.get(),
+            ] {
+                let mut used = new.clone();
+                used.unit = UnitIndex(new.unit.0 + 3);
+                used.set_class(ClassIndex::from_number(5));
+                used.fast_state.set(state);
+                let seen = FunctionFacts::CALL_BODY_SEEN | FunctionFacts::CALL_SHORT_BODY;
+                used.call_flags.set(used.call_flags.get() | seen);
+                assert_ne!(fields(&used), fields(&new));
+                used.renew(new.unit);
+                assert_eq!(fields(&used), fields(&new));
+            }
+            states.push(new.fast_state.get());
+        }
+        states.dedup();
+        assert!(states.len() > 1, "all functions start alike: {states:?}");
     }
 }
