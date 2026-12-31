@@ -3,8 +3,8 @@
 
 use phera_extension_api::value::{integer_digits, to_int};
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult, Param,
-    ParamType, PhpArray, Value, args, prepare_call, prepare_single_argument,
+    ArrayKey, Context, DependsOn, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult,
+    Param, ParamType, PhpArray, Value, args, prepare_call, prepare_single_argument,
 };
 
 use smallvec::SmallVec;
@@ -211,7 +211,8 @@ const STRTR: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("to", ParamType::Mixed).optional(),
     ],
     strtr,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 /// The parameters of each form, which decide how the arguments are prepared.
 const STRTR_PAIRS: &[Param] = &[
@@ -292,16 +293,33 @@ pub(super) fn quiet_translate(_: &mut dyn MethodEnv, args: &[Option<Value>]) -> 
             from.as_str_bytes()?,
             to.as_str_bytes()?,
         )),
-        [Some(text), Some(Value::Array(pairs))] => {
-            let string = text.as_str_bytes()?;
-            if string.is_empty() {
-                return Some(text.clone());
-            }
-            // Every replacement is known before the first is used.
-            Replacements::of(pairs)?.apply(text, string)
-        }
+        [Some(text), Some(Value::Array(pairs))] => translate_map(text, pairs),
         _ => None,
     }
+}
+
+fn translate_map(text: &Value, pairs: &PhpArray) -> Option<Value> {
+    let string = text.as_str_bytes()?;
+    if string.is_empty() {
+        return Some(text.clone());
+    }
+    // A single key has no competing prefixes. Check the replacement type
+    // before searching: even a miss can call __toString() or raise a warning.
+    if pairs.len() == 1 {
+        let pos = pairs.first_position()?;
+        let key = pairs.key_bytes_at(pos)?;
+        let &first = key.first()?; // Empty keys warn in the general body.
+        if let Some(replacement) = pairs.value_at(pos)?.as_str_bytes() {
+            // Avoid preparing a substring finder when no start is possible.
+            // Single-byte replacement already starts with this search.
+            if key.len() > 1 && memchr::memchr(first, string).is_none() {
+                return Some(text.clone());
+            }
+            let result = super::replace::replace_one(key, replacement, string, &mut 0).ok()?;
+            return Some(result.map_or_else(|| text.clone(), Value::from));
+        }
+    }
+    Replacements::of(pairs)?.apply(text, string)
 }
 
 /// The text one key of `strtr($text, $pairs)` is replaced by.
@@ -513,4 +531,43 @@ async fn translate_pairs(
         }
     }
     Ok(Value::from(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_pair_uses_the_live_key_and_preserves_binary_bytes() {
+        let mut pairs = PhpArray::new();
+        let other = ArrayKey::str("removed");
+        pairs.insert(other.clone(), Value::from("ignore"));
+        pairs.insert(ArrayKey::str("aa"), Value::from(&b"aa\0\xff"[..]));
+        pairs.remove(&other);
+        let text = Value::from("aaaaa");
+        let result = translate_map(&text, &pairs).unwrap();
+        assert_eq!(result.as_str_bytes().unwrap(), b"aa\0\xffaa\0\xffa");
+        assert_eq!(text, Value::from("aaaaa"));
+    }
+
+    #[test]
+    fn missed_translation_shares_the_input_and_keeps_diagnostics() {
+        let text = Value::from("a long message with no placeholder".repeat(32));
+        let mut pairs = PhpArray::new();
+        for key in ["%name%", "message_id"] {
+            let key = ArrayKey::str(key);
+            pairs.insert(key.clone(), Value::from("value"));
+            let result = translate_map(&text, &pairs).unwrap();
+            assert!(std::ptr::eq(
+                text.as_str_bytes().unwrap(),
+                result.as_str_bytes().unwrap()
+            ));
+            pairs.remove(&key);
+        }
+        pairs.insert(ArrayKey::str(""), Value::from("value"));
+        assert!(translate_map(&text, &pairs).is_none());
+        let mut pairs = PhpArray::new();
+        pairs.insert(ArrayKey::str("%name%"), Value::empty_array());
+        assert!(translate_map(&text, &pairs).is_none());
+    }
 }

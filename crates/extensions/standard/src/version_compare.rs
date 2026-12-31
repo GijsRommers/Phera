@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use phera_extension_api::Value;
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, args,
+    DependsOn, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, args,
 };
 
 /// These read their arguments where the caller put them.
@@ -20,7 +20,8 @@ pub(crate) const ENTRY: FunctionEntry = FunctionEntry::lean(
             .nullable(),
     ],
     version_compare,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn version_compare(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     let left = args::string(arguments, 0);

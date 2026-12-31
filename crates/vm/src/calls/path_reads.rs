@@ -7,6 +7,7 @@
 //! return $this->instances[$id];               // Fetch, Read
 //! $char = $this->text[$at];                   // Fetch, Read
 //! return self::$instance;                     // Fetch, Read
+//! $method = $_SERVER['REQUEST_METHOD'];       // Fetch, Read
 //! return $this->$name;                        // Fetch, Read
 //! return $this->{$name}[$key] ?? null;        // Fetch, Quiet
 //! if (isset($this->bindings[$id])) { ... }    // Fetch, Isset
@@ -23,13 +24,14 @@
 use phera_value::Shared;
 use std::cell::RefCell;
 
-use phera_bytecode::{FetchMode, Instruction, Path, PathBase, PathId, Reg, Step};
+use phera_bytecode::{FetchMode, Instruction, PathBase, PathId, Reg, Step};
 use phera_value::{KeyRef, Value};
 
 use crate::calls::access_steps::{Named, Running};
 use crate::calls::registers::Tail;
 use crate::fast::{ScalarStep, duplicate, null_test, read_result, store};
 use crate::fast_values::string_offset_element;
+use crate::flat_paths::PathView;
 use crate::unit_caches::PropSite;
 
 /// Runs a `Fetch` in `mode` to `dst`, of the element at `steps` below a
@@ -77,7 +79,7 @@ pub(super) fn property_element_step<const GUARDED: bool, const FIXED: bool>(
 #[inline]
 pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
     instruction: &Instruction,
-    body: &Path,
+    body: PathView<'_>,
     running: &Running<'_>,
     mut slots: Tail<'_, FIXED>,
     ip: usize,
@@ -93,7 +95,7 @@ pub(super) fn path_read_step<const GUARDED: bool, const FIXED: bool>(
         false => None,
     };
     let result = |found: Option<&Value>| read_result(found, test, instructions, ip);
-    let read = match (body.base, body.steps.as_slice()) {
+    let read = match (body.base, body.steps) {
         (PathBase::Register(root), steps @ [Step::Index(_), ..])
             if mode != FetchMode::Destructure =>
         {
@@ -169,6 +171,38 @@ pub(super) fn static_read_step<const GUARDED: bool, const FIXED: bool>(
             steps => walk(slots, steps, Some(&*value), quiet, result)?,
         }
     };
+    if let Some(value) = value
+        && matches!(store::<GUARDED, _>(slots, dst, value), ScalarStep::Fallback)
+    {
+        return None;
+    }
+    Some(next)
+}
+
+/// Copies to `dst` what a `Fetch` in `mode` reads of the global `root`, or of
+/// the element at `steps` below it, and answers where the loop goes on.
+/// `None` has done nothing.
+#[inline(always)]
+pub(super) fn global_read_step<const GUARDED: bool, const FIXED: bool>(
+    root: &Value,
+    steps: &[Step],
+    (dst, mode): (Reg, FetchMode),
+    instructions: &[Instruction],
+    mut slots: Tail<'_, FIXED>,
+    ip: usize,
+) -> Option<usize> {
+    let slots = &mut slots;
+    if root.is_reference() || mode == FetchMode::Destructure {
+        return None;
+    }
+    let quiet = matches!(mode, FetchMode::Quiet | FetchMode::Isset | FetchMode::Empty);
+    let test = match quiet {
+        true => null_test(instructions, ip, dst, slots),
+        false => None,
+    };
+    let (value, next) = walk(slots, steps, Some(root), quiet, |found| {
+        read_result(found, test, instructions, ip)
+    })?;
     if let Some(value) = value
         && matches!(store::<GUARDED, _>(slots, dst, value), ScalarStep::Fallback)
     {

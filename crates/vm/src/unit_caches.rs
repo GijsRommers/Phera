@@ -15,6 +15,7 @@ use phera_value::{PhpArray, Value};
 use crate::calls::call_state::Callee;
 use crate::calls::sync_native::NativeLink;
 use crate::classes::{ClassIndex, ClassTable};
+use crate::flat_paths::PathRecord;
 use crate::function_facts::{FunctionFacts, FunctionLeaf};
 
 /// Materialized immutable literals share PHP COW values across frame activations.
@@ -104,12 +105,12 @@ pub(crate) struct UnitCache {
     /// The arguments of `method_sites`, each at the site's own range.
     pub(crate) site_arguments: Rc<[SiteArgument]>,
     /// Flat per-path property site cache (`FetchProp` / `AssignProp` / `IncDecProp`),
-    /// indexed by `prop_site_starts[fn] + path.index()`. Lazily allocated on
+    /// indexed by [`FunctionFacts::first_path`]` + path.index()`. Lazily allocated on
     /// first property access in the file; zero `RefCell` borrows.
     prop_sites: OnceCell<Box<[PropSiteCell]>>,
-    /// Start index of each function's path slice in `prop_sites` (main at 0,
-    /// function `i` at `prop_site_starts[i]`, total last). Shared across forks.
-    prop_site_starts: Rc<[u32]>,
+    /// The paths themselves, at the same numbers as `prop_sites`. Shared by
+    /// every fork.
+    paths: Rc<[PathRecord]>,
     closure_signatures: OnceCell<Box<[OnceCell<Rc<Callee>>]>>,
     /// What reflection says of each function of the file that made a
     /// closure, for the class scope of the first closure reflected.
@@ -1310,16 +1311,33 @@ impl UnitCache {
         if paths == 0 {
             return &[];
         }
-        let start = match facts.local() {
-            Some(function) => match self.prop_site_starts.get(function as usize) {
-                Some(&start) => start as usize,
-                None => return &[],
-            },
-            None => 0,
-        };
-        let total = self.prop_site_starts.last().copied().unwrap_or(0) as usize;
-        let all = self.prop_sites.get_or_init(|| self.make_prop_sites(total));
-        all.get(start..start + paths).unwrap_or(&[])
+        let start = facts.first_path as usize;
+        self.all_prop_sites()
+            .get(start..start + paths)
+            .unwrap_or(&[])
+    }
+
+    /// The property site of path `path` of the function `facts` describes.
+    #[inline(always)]
+    pub(crate) fn prop_site(
+        &self,
+        facts: &crate::function_facts::FunctionFacts,
+        path: phera_bytecode::PathId,
+    ) -> Option<&PropSiteCell> {
+        self.all_prop_sites()
+            .get(facts.first_path as usize + path.index())
+    }
+
+    #[inline(always)]
+    fn all_prop_sites(&self) -> &[PropSiteCell] {
+        self.prop_sites
+            .get_or_init(|| self.make_prop_sites(self.paths.len()))
+    }
+
+    /// The paths of the file (see [`crate::flat_paths`]).
+    #[inline(always)]
+    pub(crate) fn paths(&self) -> &[PathRecord] {
+        &self.paths
     }
 
     /// Flat per-SymbolId resolved plain-class slice for `new Class` sites.
@@ -1636,16 +1654,7 @@ impl UnitCache {
                 .flat_map(|function| function.site_arguments.iter().copied())
                 .collect(),
             prop_sites: OnceCell::new(),
-            prop_site_starts: {
-                let mut next = unit.main.paths.len() as u32;
-                let mut starts = Vec::with_capacity(unit.functions.len() + 1);
-                for function in &unit.functions {
-                    starts.push(next);
-                    next += function.paths.len() as u32;
-                }
-                starts.push(next);
-                starts.into()
-            },
+            paths: PathRecord::of(unit),
             closure_signatures: OnceCell::new(),
             closure_declarations: OnceCell::new(),
             named_calls: OnceCell::new(),
@@ -1763,7 +1772,7 @@ impl UnitCache {
             method_sites: self.method_sites.clone(),
             site_arguments: self.site_arguments.clone(),
             prop_sites: OnceCell::new(),
-            prop_site_starts: self.prop_site_starts.clone(),
+            paths: self.paths.clone(),
             closure_signatures: OnceCell::new(),
             closure_declarations: OnceCell::new(),
             named_calls: OnceCell::new(),
@@ -1899,7 +1908,7 @@ impl UnitCache {
         let kept = self
             .closure_declarations
             .get_or_init(|| {
-                (1..self.prop_site_starts.len())
+                (1..self.instruction_starts.len())
                     .map(|_| OnceCell::new())
                     .collect()
             })
@@ -1918,7 +1927,7 @@ impl UnitCache {
         build: impl FnOnce() -> Rc<Callee>,
     ) -> Rc<Callee> {
         let signatures = self.closure_signatures.get_or_init(|| {
-            (1..self.prop_site_starts.len())
+            (1..self.instruction_starts.len())
                 .map(|_| OnceCell::new())
                 .collect()
         });

@@ -317,10 +317,7 @@ impl Machine<'_> {
         if scope.is_some() && scope_bits == PropSite::NO_SCOPE {
             return false;
         }
-        let Some(cell) = self
-            .prop_sites_of(position.frame.function)
-            .get(path.index())
-        else {
+        let Some(cell) = self.prop_site(position.frame.function, path) else {
             return false;
         };
         let address = SiteRecord::address(&object.class);
@@ -392,8 +389,7 @@ impl Machine<'_> {
         path: PathId,
         hook: PropertyHook,
     ) -> bool {
-        self.prop_sites_of(position.frame.function)
-            .get(path.index())
+        self.prop_site(position.frame.function, path)
             .is_some_and(|site| {
                 site.get().scope_flags & !PropSite::SCOPE_MASK == PropSite::magic_bits(hook)
             })
@@ -411,7 +407,7 @@ impl Machine<'_> {
         hook: PropertyHook,
     ) -> Option<(Shared<Object>, ArrayKey, FunctionIndex)> {
         let function = position.frame.function;
-        let site = self.prop_sites_of(function).get(path.index())?.get();
+        let site = self.prop_site(function, path)?.get();
         if site.scope_flags & !PropSite::SCOPE_MASK != PropSite::magic_bits(hook) {
             return None;
         }
@@ -727,10 +723,7 @@ impl Machine<'_> {
             return None;
         };
         let scope = facts.class();
-        let mut site = cache
-            .prop_sites_slice(facts, body.paths.len())
-            .get(path.index())?
-            .get();
+        let mut site = cache.prop_site(facts, path)?.get();
         let expected = PropSite::scope_bits(scope) | access;
         let holds = |site: PropSite| {
             site.class == SiteRecord::address(&object.class)
