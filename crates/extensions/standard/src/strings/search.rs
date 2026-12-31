@@ -6,7 +6,8 @@
 //! than returning `false`. The functions with an `i` fold ASCII case only.
 
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType, Value, args,
+    DependsOn, FunctionEntry, InPlace, NativeEnv, NativeError, NativeResult, Param, ParamType,
+    Value, args,
 };
 
 use super::{CaseSensitivity, find};
@@ -58,7 +59,8 @@ const STRPOS: FunctionEntry = FunctionEntry::lean(
         Param::new("offset", ParamType::Int).optional(),
     ],
     strpos,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn strpos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     crate::frameless::strpos(
@@ -130,7 +132,8 @@ const STRRPOS: FunctionEntry = FunctionEntry::lean(
         Param::new("offset", ParamType::Int).optional(),
     ],
     strrpos,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn strrpos(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     crate::frameless::strrpos(
@@ -209,7 +212,8 @@ const STR_CONTAINS: FunctionEntry = FunctionEntry::lean(
         Param::new("needle", ParamType::String),
     ],
     str_contains,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn str_contains(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(crate::frameless::str_contains(
@@ -230,7 +234,8 @@ const STR_STARTS_WITH: FunctionEntry = FunctionEntry::lean(
         Param::new("needle", ParamType::String),
     ],
     str_starts_with,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn str_starts_with(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(crate::frameless::str_starts_with(
@@ -251,7 +256,8 @@ const STR_ENDS_WITH: FunctionEntry = FunctionEntry::lean(
         Param::new("needle", ParamType::String),
     ],
     str_ends_with,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn str_ends_with(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(crate::frameless::str_ends_with(

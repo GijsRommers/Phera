@@ -5,33 +5,54 @@ The CLI enables the VM's `runtime-jit` feature on x86-64 and AArch64 with
 compile only with `PHERA_JIT=1`, because on web pages the attempts cost
 more than the compiled code saves
 ([decision](../../docs/decisions/2026-12-30-the-server-compiles-only-when-asked.md)).
-`PHERA_JIT=0` disables runtime compilation everywhere.
+`PHERA_JIT=0` turns off all native code: runtime compilation everywhere, and
+the compiled code inside a package, which then runs as if it had been built
+with `--no-native`.
 `PHERA_JIT_TRACE=1` writes compilation times, exits, evictions and rejected hot positions to stderr. With the
 JIT disabled the worker skips runtime candidate selection, and ordinary
-Tier 2 transitions bypass the native call boundary. An embedded AOT
-image can still supply its own compiled entries.
+Tier 2 transitions bypass the native call boundary.
+
+Only regions that go round a loop by themselves are compiled, at run time and
+in a package. Going into native code and out again costs 400 cycles when the
+function is warm in the processor's caches and 450 to 900 when it is not. An
+instruction in native code saves about 10 cycles, and a region has at most 64,
+so a region without a loop cannot earn that back
+([decision](../../docs/decisions/2026-12-31-native-code-only-for-loops.md)).
+Whether a function starts with such a region is one bit in its facts, set when
+it is loaded: calling any other function costs nothing extra. When a loop turns
+out to run for fewer than 24 rounds, or a `foreach` for fewer than 32, the
+function stays out of native code for the next 8 calls, and twice as many each
+time that happens again, up to 1024. For a loop that is already running the
+most is 32 chances.
+
+A function whose loop comes later starts in the VM or in Tier 2. The VM looks
+for native code each time that the loop has gone round for a while. Tier 2
+stops once, after 64 rounds, to offer the loop, and goes on with it when native
+code does not take it; then it leaves out the offer for a while in the same way.
 
 The VM tries the JIT at the existing cold tier transition. A candidate
-needs 16 entries at IP zero or two visits to a resumed IP. A visit can be
-a whole Tier 2 work slice. The same threshold applies to short scalar
-functions and methods, including single-operation returns. The worker
+needs 16 entries at IP zero or two visits to a resumed IP, which is the start
+of a loop that has run for at least 64 rounds. The same thresholds apply to
+functions and methods. The worker
 scan can recognize a method call from its general bytecode sequence.
 It never authorizes a call. A live site must resolve before compilation.
 Runtime entry skips branches with no register writes or effects, isolated
 default-argument setup, constructors and statically unsupported inputs
 or operations. A by-value array loop can start at entry when its native
 body can reach the backedge. Otherwise it keeps its VM loop schedule.
-At 64 elements or more, a single-instruction snapshot body stays with
-Tier 2 when eligible. A function excluded from Tier 2 by a handler can
+Native code goes through Rust for each element. A `foreach` that Tier 2 can
+run therefore stays there when its body is short: one instruction from 64
+elements on, and fewer than four, or six with a key, from 256 on. A function excluded from Tier 2 by a handler can
 still keep its snapshot in the JIT.
 Counter-only loops stay in Tier 2, which fuses
-increments. A resumed region that exits before 64 work units with budget
-remaining defers the next 253 attempts so Tier 2 can run uninterrupted.
+increments.
 Array snapshot headers also run at the start of short calls and keep their heat.
 The JIT lowers up to 64 consecutive instructions
 with 32 registers and eight invariant inputs. Each taken backward
 branch spends one unit of the VM's cooperative budget. Direct calls reserve
 one unit per omitted frame and decline if the VM would need to yield there.
+A loop whose calls no longer fit in the budget for another round spends the
+rest and stops at its head, where the next slice enters the region again.
 The first unsupported instruction, including the final PHP return, stays
 with the VM. PHP instruction counting bypasses native execution.
 
@@ -64,6 +85,28 @@ register. A failed argument or arithmetic guard leaves the initializer
 and every send intact. A zero-argument method combining literal results
 can supply a loop invariant after checking each target and the nested
 frame limit. Each omitted call spends one work unit.
+
+A loop that calls PHP functions gets a body of its own kind, from
+[`loops`](src/loops/mod.rs). The bytecode of the loop and of every function it
+calls becomes one native body: at most 256 instructions, 64 calls and four
+calls deep. It reads and writes copies of the registers and of up to 32
+declared properties. Values are kept by object and slot, so two names for one
+object see each other's writes. A check that fails inside a call leaves the
+loop as it was before the outermost call, with the calls before it finished,
+and the VM makes that call from the start. The compiler knows one kind for each
+value (null, boolean, integer, float or an object of the loop). When the kinds
+differ at entry the body is compiled again, at most eight times. Every entry
+proves which registers hold the same object, which function each call reaches
+from its scope, and the slot, type and visibility of each property. The body
+keeps the bytecode of its callees alive and holds no class, function number or
+address of a request. These loops are only compiled at run time. A package keeps the
+regions described above.
+
+A callee is left to the VM when its call does more than run its instructions:
+attributes, references, variadics, static variables, handlers, generators and
+functions that look at their arguments. An argument, result or property value
+must fit its type as it is, or be an integer for a float, which PHP converts
+with and without strict types.
 
 Forward branches can leave at a PHP return or the start of an unsupported
 arm. Optional parameters branch on presence, including explicit null.
@@ -163,9 +206,11 @@ The VM owns the rest, including every PHP return. `--aot-order hot.json`
 orders groups by descending calls from `--record-hot`. Ties use image
 order. Record a profile with `phera run --record-hot hot.json index.php`.
 Ordering never drops a cold region. There is no global text budget.
-Use `PHERA_AOT_TRACE=1 PHERA_JIT=0 ./app` to see package exits alone.
+`PHERA_AOT_TRACE=1 ./app` writes each exit from the package's own code to
+stderr.
 
-Packaged constructors and closures may start a native prefix at IP zero.
+Packaged constructors and closures may start in native code at IP zero, when
+that leads into a loop.
 The VM retains the frame, bound receiver, captures and return convention.
 A closure cannot specialize a receiver or a scope-sensitive lookup. A
 reference in the scalar window declines entry. A package can also guard

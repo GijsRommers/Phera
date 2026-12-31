@@ -197,9 +197,9 @@ impl Machine<'_> {
             let class = self
                 .static_class(function, body, scope, || scope)
                 .map(|class| class.index);
-            self.code
-                .cache(function)
-                .note_classes(self.classes, class.into_iter().chain(scope));
+            let cache = self.code.cache(function);
+            cache.note_static_site();
+            cache.note_classes(self.classes, class.into_iter().chain(scope));
         }
     }
 

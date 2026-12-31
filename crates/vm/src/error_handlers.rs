@@ -25,6 +25,8 @@ pub(crate) struct DiagnosticEvent {
     pub(crate) location: SourceLocation,
     pub(crate) native: Option<crate::error_traces::NativeTrace>,
     pub(crate) trace_location: Option<SourceLocation>,
+    /// `#[Deprecated]` or `#[NoDiscard]` of the function that is called.
+    pub(crate) announces: bool,
 }
 
 /// Resolve at registration so private scope and method callables survive unwinding.
@@ -311,6 +313,7 @@ impl Vm {
                                 .clone()
                                 .unwrap_or_else(|| event.location.clone()),
                         });
+                let hidden = event.announces && self.hide_announced_frame();
                 let previous_site =
                     std::mem::replace(&mut self.error_handlers.warning_site, warning_site);
                 let arguments = [
@@ -327,6 +330,9 @@ impl Vm {
                 };
                 self.error_handlers.error.get_or_insert(handler);
                 self.error_handlers.warning_site = previous_site;
+                if hidden && let Some(frame) = self.call_stack.current_mut() {
+                    frame.set_ip(0);
+                }
                 let result = result.inspect_err(|_| {
                     self.error_handlers.threw_for = event.message.clone();
                 });
@@ -357,6 +363,22 @@ impl Vm {
         Ok(stores)
     }
 
+    /// Makes the frame that waits for the report of its own `#[Deprecated]`
+    /// one that is only announced ([`FrameView::is_announced`]), as if its
+    /// first instruction had reported it. What its arguments reported has
+    /// the frame in its trace.
+    ///
+    /// [`FrameView::is_announced`]: crate::calls::frame_view::FrameView::is_announced
+    fn hide_announced_frame(&mut self) -> bool {
+        let waits = self
+            .current()
+            .is_some_and(|frame| frame.ip() == 0 && frame.extras.announced);
+        if waits && let Some(frame) = self.call_stack.current_mut() {
+            frame.set_ip(1);
+        }
+        waits
+    }
+
     pub(crate) fn enqueue_diagnostic(&mut self, event: DiagnosticEvent) {
         if event.level != 256 {
             self.error_handlers.fatal_trace = None;
@@ -382,6 +404,7 @@ impl Vm {
                 location: self.location(),
                 native,
                 trace_location: None,
+                announces: false,
             });
             true
         } else {

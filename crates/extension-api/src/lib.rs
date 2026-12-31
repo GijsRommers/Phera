@@ -50,7 +50,7 @@ mod property_view_request;
 mod ready;
 pub use error::{NativeError, NativeResult, Unwind};
 pub use function::{
-    AsyncFn, FunctionEntry, LeanFn, LeanPair, LeanSelector, NativeFn, NativeId,
+    AsyncFn, DependsOn, FunctionEntry, LeanFn, LeanPair, LeanSelector, NativeFn, NativeId,
     NativeNumericParameter, Param, ParamType, QuietFunction, Selector, SyncBody, SyncFn,
     SyncSelector, WindowFn, deprecated_method,
 };

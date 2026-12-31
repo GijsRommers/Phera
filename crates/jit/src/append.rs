@@ -67,6 +67,7 @@ pub(super) fn plan(code: &[I], start: usize) -> Option<Plan<'_>> {
         ops: &code[start..at + 3],
         skipped: if at == start { 0b110 } else { 0b1110 },
         input_mask: 0,
+        loops: true,
         layout: Layout {
             reads: bit(*array)? | bit(*local)? | bound,
             writes: bit(*dst)? | bit(*local)? | temp,
@@ -173,6 +174,7 @@ mod tests {
         let native = Native::compile(&p, &window).unwrap();
         let result = native.invoke(&mut window, budget as u64, &slots);
         Exit {
+            left: None,
             lookup: None,
             counter: None,
             append: p.layout.append,

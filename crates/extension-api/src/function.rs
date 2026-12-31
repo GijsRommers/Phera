@@ -417,6 +417,36 @@ pub struct FunctionEntry {
     /// Its position in the registry's list of functions, given when it is
     /// registered (see [`crate::Registry::function_at`]).
     pub id: NativeId,
+    /// Whether every request gets the same answer.
+    pub depends_on: DependsOn,
+}
+
+/// What decides a function's answer. A worker keeps the state of an
+/// application's first steps for its next requests (the automatic
+/// checkpoint), and only calls that do the same in each of them can be part
+/// of it.
+///
+/// ```php
+/// $file = strtr($class, '\\\\', '/') . '.php';   // Arguments
+/// $root = getcwd();                             // Worker
+/// $start = microtime(true);                     // Unknown: never kept
+/// ```
+///
+/// A declaration also promises that the function has no effect outside its
+/// result: no output, no write, no change of an extension's state. A
+/// diagnostic is allowed, because it ends the kept part by itself. So is PHP
+/// code that the function calls: its instructions are judged one by one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DependsOn {
+    /// The request, the clock, a random number, a file, or nobody looked.
+    #[default]
+    Unknown,
+    /// Its arguments. It does not use [`crate::RequestState`], which debug
+    /// builds check while they look for a checkpoint.
+    Arguments,
+    /// Its arguments and what the worker checks before it uses a checkpoint:
+    /// the working directory.
+    Worker,
 }
 
 /// The number of a registered native function: its index in the registry's
@@ -450,6 +480,7 @@ impl FunctionEntry {
             params,
             handler: NativeFn::Lean(handler),
             id: NativeId::NONE,
+            depends_on: DependsOn::Unknown,
         }
     }
 
@@ -459,6 +490,7 @@ impl FunctionEntry {
             params,
             handler: NativeFn::Sync(handler),
             id: NativeId::NONE,
+            depends_on: DependsOn::Unknown,
         }
     }
 
@@ -473,6 +505,7 @@ impl FunctionEntry {
             params,
             handler: NativeFn::DeprecatedSync(handler),
             id: NativeId::NONE,
+            depends_on: DependsOn::Unknown,
         }
     }
 
@@ -487,6 +520,7 @@ impl FunctionEntry {
             params,
             handler: NativeFn::DeprecatedAsync(handler),
             id: NativeId::NONE,
+            depends_on: DependsOn::Unknown,
         }
     }
 
@@ -500,7 +534,14 @@ impl FunctionEntry {
             params,
             handler: NativeFn::Async(handler),
             id: NativeId::NONE,
+            depends_on: DependsOn::Unknown,
         }
+    }
+
+    /// Declares what the function's answer depends on.
+    pub const fn depends_on(mut self, depends_on: DependsOn) -> Self {
+        self.depends_on = depends_on;
+        self
     }
 
     /// Whether the body awaits PHP code its caller passed to it: a trace

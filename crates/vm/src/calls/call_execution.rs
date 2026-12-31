@@ -197,9 +197,10 @@ impl Vm {
             Some(_) => None,
             None => self.window_argument_facts(function, &call),
         };
+        let mut announced = call.flags.contains(CallFlags::ANNOUNCED);
         self.diagnostic_reporter.muted = call.flags.contains(CallFlags::CHECKED_ONCE);
         let result = self.with_argument_origin(origin, |vm| {
-            vm.bind_window(function, &call, slots, &extra_named)
+            vm.bind_window(function, &call, slots, &extra_named, &mut announced)
         });
         self.diagnostic_reporter.muted = false;
         let mut frame = Frame::of_kind(function, call.kind, call.base(), destination);
@@ -224,6 +225,9 @@ impl Vm {
                     closure,
                 })
             });
+        }
+        if announced {
+            self.call_stack.current_extras_mut().announced = true;
         }
         if result.is_err() {
             let parameters = &self.code.function(function).parameters;

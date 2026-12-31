@@ -36,6 +36,10 @@ pub struct RequestState {
     others: Vec<Slot>,
     /// State of [`StateSlot`] types, at the index their slot names.
     slotted: Vec<Option<Slot>>,
+    /// How often a function asked for its state, to check what a
+    /// registration says of it (see [`crate::DependsOn`]).
+    #[cfg(debug_assertions)]
+    uses: std::cell::Cell<u32>,
 }
 
 /// One extension's state, with its type and that type's name for error
@@ -144,6 +148,21 @@ fn downcast_or_reset<T: Default + 'static>(slot: &mut Slot) -> &mut T {
 }
 
 impl RequestState {
+    /// How often state was asked for; always 0 in a release build.
+    #[inline(always)]
+    pub fn uses(&self) -> u32 {
+        #[cfg(debug_assertions)]
+        return self.uses.get();
+        #[cfg(not(debug_assertions))]
+        0
+    }
+
+    #[inline(always)]
+    fn count_use(&self) {
+        #[cfg(debug_assertions)]
+        self.uses.set(self.uses.get().wrapping_add(1));
+    }
+
     fn place(&self, id: TypeId) -> Option<Place> {
         if let Some(index) = self.others.iter().position(|slot| slot.type_id == id) {
             return Some(Place::Other(index));
@@ -167,6 +186,7 @@ impl RequestState {
     /// The state of type `T`, created on first use.
     #[inline]
     pub fn get_or_default<T: Default + 'static>(&mut self) -> &mut T {
+        self.count_use();
         let place = match self.place(TypeId::of::<T>()) {
             Some(place) => place,
             None => {
@@ -180,6 +200,7 @@ impl RequestState {
     /// The state of type `T`, if anything created it.
     #[inline]
     pub fn get<T: 'static>(&self) -> Option<&T> {
+        self.count_use();
         let slot = match self.place(TypeId::of::<T>())? {
             Place::Other(index) => &self.others[index],
             Place::Slotted(index) => self.slotted[index].as_ref()?,
@@ -191,6 +212,7 @@ impl RequestState {
     /// the slot table.
     #[inline]
     pub fn slot_or_default<T: StateSlot>(&mut self) -> &mut T {
+        self.count_use();
         let index = T::slot();
         let filled = matches!(self.slotted.get(index), Some(Some(_)));
         if !filled {
@@ -205,6 +227,7 @@ impl RequestState {
     /// The state of slotted type `T`, if anything created it.
     #[inline]
     pub fn slot<T: StateSlot>(&self) -> Option<&T> {
+        self.count_use();
         match self.slotted.get(T::slot()) {
             Some(Some(slot)) => slot.value.downcast_ref(),
             // Made through `get_or_default` before its slot was used: then
@@ -238,6 +261,7 @@ impl RequestState {
     /// Removes and returns the state of type `T`. The runtime uses this after
     /// a request to collect what an extension gathered.
     pub fn take<T: 'static>(&mut self) -> Option<T> {
+        self.count_use();
         let slot = match self.place(TypeId::of::<T>())? {
             Place::Other(index) => self.others.swap_remove(index),
             Place::Slotted(index) => self.slotted[index].take()?,
@@ -288,6 +312,8 @@ impl RequestState {
         let mut copy = RequestState {
             others: Vec::with_capacity(self.others.len()),
             slotted: Vec::with_capacity(self.slotted.len()),
+            #[cfg(debug_assertions)]
+            uses: Default::default(),
         };
         for slot in &self.others {
             copy.others.extend(copy_slot(slot, fork)?);

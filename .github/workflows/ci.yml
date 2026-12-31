@@ -231,6 +231,11 @@ jobs:
               selection+=(--package "$crate")
             done
           fi
+          if [ "${{ matrix.part.key }}" = runtime ]; then
+            # As in the product. Without phera-cli nothing else turns it on.
+            # `rest` builds the VM without it, for the extensions' tests.
+            selection+=(--features phera-vm/runtime-jit)
+          fi
           echo "cargo test ${selection[*]} --no-fail-fast"
           cargo test "${selection[@]}" --no-fail-fast
 
