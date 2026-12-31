@@ -73,7 +73,7 @@ impl Vm {
             self.attribute_deprecated(message);
         }
         if let Some(message) = nodiscard {
-            self.warn(message);
+            self.attribute_warning(message);
         }
         self.diagnostic_location = previous;
         Ok(())
@@ -82,12 +82,25 @@ impl Vm {
         self.deprecation(16384, message);
     }
 
+    /// An unused result is an `E_USER_WARNING` (512).
+    fn attribute_warning(&mut self, message: String) {
+        if self.diagnostic_reporter.muted {
+            return;
+        }
+        self.diagnostic_reporter.raised += 1;
+        self.attribute_event(512, "Warning", message);
+    }
+
     /// The program's own declarations are `E_USER_DEPRECATED` (16384), those
     /// of PHP `E_DEPRECATED` (8192).
     pub(crate) fn deprecation(&mut self, level: i64, message: String) {
+        self.attribute_event(level, "Deprecated", message);
+    }
+
+    fn attribute_event(&mut self, level: i64, kind: &str, message: String) {
         let event = crate::error_handlers::DiagnosticEvent {
             level,
-            kind: "Deprecated".into(),
+            kind: kind.into(),
             message: message.into(),
             location: self.location(),
             trace_location: None,
