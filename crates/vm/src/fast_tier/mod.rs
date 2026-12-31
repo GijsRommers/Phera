@@ -385,6 +385,8 @@ pub(crate) struct FastFunction {
 /// on with it. Each time that native code does not, that is left out for
 /// longer: for the next 8 times, then 16, up to 1024. The first time does not
 /// count, because the runtime compiler waits for a second visit.
+/// It stays with the code, which requests share: the next request would find
+/// out the same again, and it decides only when to stop, never what runs.
 #[derive(Default)]
 pub(crate) struct HandOver {
     length: AtomicU16,

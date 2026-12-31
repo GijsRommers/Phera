@@ -449,11 +449,13 @@ impl FunctionFacts {
         let Self {
             unit: file,
             class,
-            fast_candidate,
-            fast_state,
+            fast_candidate: _,
+            // Written again below.
+            fast_state: _,
             bound_groups,
             // Only facts about the code are added while requests run
-            // (`CALL_BODY_SEEN`, `CALL_SHORT_BODY`). They stay true.
+            // (`CALL_BODY_SEEN`, `CALL_SHORT_BODY`). They stay true, and
+            // `STARTS_NATIVE` never changes.
             call_flags: _,
             instructions: _,
             local: _,
@@ -471,10 +473,10 @@ impl FunctionFacts {
         } = self;
         *file = unit;
         *class = ClassIndex::INVALID;
+        debug_assert_eq!(bound_groups.get(), 0, "only a snapshot fills it");
         // Also a function that Tier 2 gave up on, or left to rest, gets its
         // chance again, as when each request made its own record.
-        fast_state.set(fast_candidate.first_state());
-        debug_assert_eq!(bound_groups.get(), 0, "only a snapshot fills it");
+        self.reset_state();
     }
 
     /// Whether every declared parameter takes a copy of its argument (none

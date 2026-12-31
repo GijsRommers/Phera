@@ -197,7 +197,10 @@ pub(crate) struct CodeTable {
     /// looked at yet, `1` nothing, `2` `strlen`, `3 + n` the pure built-in
     /// `n`.
     native_answers: std::cell::RefCell<Vec<u8>>,
-    /// By function, its rests from Tier 2 (see [`Self::rest_from_fast`]).
+    /// By function, its rests from Tier 2 (see [`Self::rest_from_fast`]) and
+    /// from native code. They stay from one request to the next, which would
+    /// find out the same again. They decide only when something is tried, so
+    /// a number that another function has by then does no harm.
     fast_rests: std::cell::RefCell<Vec<Rest>>,
     /// Optional process-shared native AOT registry keyed by unit source hash.
     native_registry: Option<Arc<crate::native_aot::NativeAotRegistry>>,
@@ -2229,6 +2232,49 @@ mod tests {
             code.native_ran(function, looping, false);
             assert_eq!(chances_lost(), 8);
         }
+    }
+
+    /// A function kept from an earlier request starts as one just loaded,
+    /// whatever that request made of it.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn renewed_functions_look_for_native_code_like_new_ones() {
+        use crate::function_facts::FastState;
+        // Only native code runs `sorted`, and only its loop. Tier 2 runs `sum`.
+        let php = r#"<?php
+            function sorted(array $rows): void {
+                usort($rows, static fn($a, $b) => strcmp($a, $b));
+                header('X-Rows: ' . count($rows));
+                foreach ($rows as $row) { echo htmlspecialchars($row), "\n"; }
+            }
+            function sum($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $i; } return $s; }
+        "#;
+        let unit = Arc::new(phera_compiler::compile(php, "renew.php").unwrap());
+        let mut code = CodeTable::default();
+        let first = code.load(&unit).index();
+        let mut only_loops = 0;
+        for facts in &mut code.functions[first..first + 1 + unit.functions.len()] {
+            only_loops += usize::from(facts.only_loops_native());
+            let (state, starts) = (facts.fast_state.get(), facts.starts_native());
+            for left in [
+                FastState::Active,
+                FastState::Resting,
+                FastState::Looping,
+                FastState::Disabled,
+            ] {
+                facts.fast_state.set(left);
+                facts.renew(facts.unit);
+                assert_eq!(
+                    (facts.fast_state.get(), facts.starts_native()),
+                    (state, starts)
+                );
+            }
+        }
+        assert_eq!(only_loops, 1, "only `sorted`");
     }
 
     #[tokio::test]

@@ -35,25 +35,27 @@ region ran 2 instructions per entry on average.
 
 Release builds with fat LTO and without a profile, on one x86-64 machine.
 
-Pages, one worker, against `phera serve` with `PHERA_JIT=0` of the same build.
-"Before" is 46787cf8e, in cycles. "Now" has instructions from three rounds, and
-cycles as the median of the differences within a round: 15 rounds for `serve`
-and 7 for the package, over builds that differ only in how a refusal is found.
-The rounds of the Symfony pages differ by 5% and more in cycles, so there the
-instructions say more.
+Pages, one worker, instructions per request against `phera serve` with
+`PHERA_JIT=0` of the same build, median of two rounds. "Before" is main with
+#748, and for the package 46787cf8e, of which only the cycles are given.
 
-| Page | `PHERA_JIT=1` before | now, instructions | now, cycles | Package before | now, instructions | now, cycles |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Symfony, ping | +13% | +0.5% | +0.1% | +20% | +0.1% | -0.3% |
-| Symfony, products | +12% | +0.4% | +0.1% | +20% | +0.1% | +0.2% |
-| Laravel, one row | +16% | +0.1% | +0.9% | +27% | 0.0% | +0.1% |
-| Laravel, list | +11% | -0.3% | +0.3% | +22% | -0.1% | +0.3% |
+| Page | `PHERA_JIT=1` before | now | Package before (cycles) | now |
+| --- | ---: | ---: | ---: | ---: |
+| Symfony, ping | +13.2% | +0.1% | +20% | 0.0% |
+| Symfony, products | +12.9% | +0.1% | +20% | +0.2% |
+| Laravel, one row | +14.0% | -0.1% | +27% | 0.0% |
+| Laravel, list | +7.6% | +0.1% | +22% | -0.1% |
 
-The gain is only that native code no longer costs anything there. On these four
-pages a package never enters its native code.
+Cycles moved by up to 5% where the instructions were equal, so they do not say
+more than this. The gain is only that native code no longer costs anything
+there. On these four pages a package never enters its native code.
+
+The four small routes with `PHERA_JIT=1`, instructions against the same main,
+median of three rounds: `/plaintext` -1.2%, `/json` +0.4%, `/db` -3.2% and
+`/fortunes` -0.5%. With `PHERA_JIT=0`, all eight are between -1.0% and +0.3%.
 
 The 25 command line benchmarks and `Zend/bench.php` take 5.4% fewer cycles than
-with the runtime JIT before (geometric mean). All of that is `bench-methods`
+with the runtime JIT of 46787cf8e (geometric mean). All of that is `bench-methods`
 (-78%), whose loop now reaches native code. The others average 0.4% more, and
 lie between -4.6% and +2.2%. The two above 2%, `bench-reflection` and
 `bench-typed-objects`, run the same number of instructions as before.
