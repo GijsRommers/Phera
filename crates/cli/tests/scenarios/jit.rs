@@ -160,7 +160,7 @@ require __DIR__ . '/late.php';
 require __DIR__ . "/$file.php";
 require __DIR__ . '/child.php';
 $c = new Child;
-echo total($c, 3000), '/', $c->get(), '/', late($c, 3000), '/', ticks($c, 3000), '/', $c->own, '/', json_encode($c);
+echo total($c, 3000), '/', $c->get(), '/', late($c, 3000), '/', ticks($c, 6000), '/', $c->own, '/', json_encode($c);
 "#;
     const LATE: &str = r#"<?php
 function step(int $v): int { return ($v * 3 + 1) % 4001; }
@@ -172,6 +172,8 @@ function late(Counter $c, int $n): int {
 "#;
     // One file, but its `$own` comes after what the parent of this request has.
     // `tick` is the same code each time and finds it in another place.
+    // Tier 2 leaves `tick`, and the loop then rests for up to 4096 rounds. So
+    // `ticks` has more of them.
     const CHILD: &str = r#"<?php
 class Child extends Counter {
     public int $own = 0;

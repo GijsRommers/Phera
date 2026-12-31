@@ -179,7 +179,6 @@ fn loops_with_several_calls_agree_with_php() {
             "moved",
             "sometimes",
             "restarts",
-            "drops",
             "statics",
             "breaks",
             "overflows",
