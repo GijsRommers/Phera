@@ -61,3 +61,35 @@ unset($guard);
         assert!(log.matches("jit exit score ").count() >= 100, "{log}");
     }
 }
+
+#[test]
+fn server_compiles_at_run_time_only_when_asked() {
+    let site = r#"<?php
+function score(int $seed, int $n) {
+    for ($i = 0; $i < $n; ++$i) {
+        $seed += $i % 7;
+    }
+    return $seed;
+}
+echo score((int) $_GET['n'], 4096);
+"#;
+    let trace = tempfile::NamedTempFile::new().unwrap();
+    let served = Served::start_with_env(
+        "jit-default",
+        1,
+        &[("public/index.php", site)],
+        "public/index.php",
+        &["-d", "opcache.validate_timestamps=0"],
+        trace.reopen().unwrap().into(),
+        &[("PHERA_JIT_TRACE", "1")],
+    );
+    let sum: i32 = (0..4096).map(|i| i % 7).sum();
+    for n in 0..64 {
+        assert_eq!(
+            served.get(&format!("/?n={n}")),
+            (200, (n + sum).to_string())
+        );
+    }
+    let log = std::fs::read_to_string(trace.path()).unwrap();
+    assert!(!log.contains("jit compile"), "{log}");
+}
