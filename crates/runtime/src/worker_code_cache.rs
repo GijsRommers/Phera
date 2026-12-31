@@ -69,11 +69,6 @@ impl WorkerCodeCache {
         self.shared.revision_stamp(canonical, id)
     }
 
-    pub(crate) fn invalidate_paths(&self) {
-        self.absolute.borrow_mut().clear();
-        self.relative.borrow_mut().clear();
-    }
-
     pub(crate) fn new(shared: CodeCache) -> Self {
         Self {
             shared,
