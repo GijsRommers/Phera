@@ -96,3 +96,67 @@ catch (TypeError $e) { echo $e->getMessage(), "\n"; }
         assert!(!log.contains(" straight @"), "{log}");
     }
 }
+
+/// Calls count as work. When that is spent, the loop goes on in native code
+/// after the pause, whatever the number of calls in a round.
+#[test]
+fn loops_with_calls_stay_native_from_slice_to_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("slices.php");
+    std::fs::write(
+        &file,
+        r#"<?php
+class Base { public function inherited() { return 1; } }
+class Child extends Base {
+    public function both() { return self::fixed() + parent::inherited(); }
+    public static function fixed() { return 2; }
+}
+function twice($x) { return $x * 2; }
+function methods($object) {
+    $sum = 0;
+    for ($i = 0; $i < 300000; $i++) { $sum += $object->both() + Child::fixed(); }
+    return $sum;
+}
+function direct() {
+    $sum = 0;
+    for ($i = 0; $i < 300000; $i++) { $sum += twice($i); }
+    return $sum;
+}
+echo methods(new Child), " ", direct(), "\n";
+"#,
+    )
+    .unwrap();
+    let php = phera_extension_api::testing::oracle::find_php().expect("PHP 8.5 required");
+    let oracle = Command::new(php).arg("-n").arg(&file).output().unwrap();
+    assert!(oracle.status.success(), "{oracle:?}");
+    for enabled in ["0", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_phera"))
+            .env("PHERA_JIT", enabled)
+            .env("PHERA_JIT_TRACE", "1")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(out.stdout, oracle.stdout, "{log}");
+        for name in ["methods", "direct"] {
+            // "jit exit methods @10 -> 10 work=65536"
+            let exits: Vec<(&str, &str)> = log
+                .lines()
+                .filter_map(|line| line.strip_prefix(&format!("jit exit {name} @")))
+                .map(|line| {
+                    let (from, rest) = line.split_once(" -> ").unwrap();
+                    (from, rest.split_once(' ').unwrap().0)
+                })
+                .collect();
+            if enabled == "0" {
+                assert!(exits.is_empty(), "{log}");
+                continue;
+            }
+            let (last, slices) = exits.split_last().expect("a native loop");
+            assert!(slices.len() >= 5, "{log}");
+            assert!(slices.iter().all(|(from, to)| from == to), "{log}");
+            assert_ne!(last.0, last.1, "{log}");
+        }
+    }
+}

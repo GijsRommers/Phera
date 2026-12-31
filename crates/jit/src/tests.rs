@@ -195,6 +195,63 @@ fn native_forwarders_guard_the_whole_call_before_moving_the_argument() {
     }
 }
 
+/// Each round has a call after the loop's head. A slice that cannot pay for
+/// another one ends at the head and not at the call.
+#[test]
+fn slices_end_between_two_rounds() {
+    let code: Code = vec![
+        I::BinaryInt {
+            op: Op::Add,
+            dst: Reg(1),
+            lhs: Reg(1),
+            rhs: 1,
+        },
+        I::CallDirect {
+            function: FunctionId(0),
+            args: Reg(1),
+            count: 1,
+            dst: Reg(2),
+            result: CallResult::Used,
+            by_copy: true,
+        },
+        I::AssignOp {
+            op: Op::Add,
+            local: Reg(0),
+            src: Reg(2),
+        },
+        I::BinaryIntBranchIf {
+            op: Op::Less,
+            lhs: Reg(1),
+            rhs: 100,
+            target: Target(0),
+        },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::resolve(&code, 0, &|_| {
+        Some(Leaf {
+            op: Op::Multiply,
+            rhs: 2,
+            depth: 3,
+        })
+    })
+    .unwrap();
+    let slots = [Some(Value::Int(0)), Some(Value::Int(0)), None];
+    // (budget, rounds): a round costs four units, and the next needs four
+    // to get past its call.
+    for (budget, rounds) in [(8, 2), (9, 2), (11, 2), (12, 3), (500, 100)] {
+        let mut w = plan.layout.load(&slots, &[], &|_| None).unwrap();
+        let native = native::Native::compile(&plan, &w).unwrap();
+        let result = native.invoke(&mut w, budget, &[]);
+        let end = match rounds {
+            100 => (500 - 399) << 32 | 4,
+            _ => 0,
+        };
+        assert_eq!(result, end, "{budget}");
+        assert!(matches!(w.value(0), Some(Value::Int(sum)) if sum == rounds * (rounds + 1)));
+    }
+}
+
 #[test]
 fn same_code_reloads_request_inputs_and_guards_changed_types() {
     let code = vec![
@@ -1437,6 +1494,8 @@ fn counter_resumes_before_overflow_and_after_completed_calls() {
     };
     assert_eq!(execute(0, 0, 1), (1, 0, 0, 0));
     assert_eq!(execute(0, 0, 6), (1, 6, 3, 6));
+    // One unit is left, which the call of a fourth round needs.
+    assert_eq!(execute(0, 0, 7), (1, 7, 3, 6));
     assert_eq!(execute(i64::MAX - 1, 0, 10), (1, 2, i64::MAX, i64::MAX));
     assert_eq!(execute(0, i64::MAX, 10), (3, 1, 1, i64::MAX));
     let alias = Method {

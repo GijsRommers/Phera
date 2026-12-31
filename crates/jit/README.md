@@ -51,6 +51,8 @@ The JIT lowers up to 64 consecutive instructions
 with 32 registers and eight invariant inputs. Each taken backward
 branch spends one unit of the VM's cooperative budget. Direct calls reserve
 one unit per omitted frame and decline if the VM would need to yield there.
+A loop whose calls no longer fit in the budget for another round spends the
+rest and stops at its head, where the next slice enters the region again.
 The first unsupported instruction, including the final PHP return, stays
 with the VM. PHP instruction counting bypasses native execution.
 
