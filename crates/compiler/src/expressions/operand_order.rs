@@ -2,7 +2,7 @@
 //! `$a + ($a = 5)` is 10 in PHP.
 
 use phera_ast::{
-    Arguments, BinaryOperator, Expression, ExpressionKind as E, UnaryOperator, Variable,
+    Arguments, BinaryOperator, Expression, ExpressionKind as E, Literal, UnaryOperator, Variable,
 };
 use phera_bytecode::Reg;
 
@@ -77,6 +77,27 @@ impl Compiler<'_> {
                 }
                 _ => return self.lines.line(expression.span.start),
             };
+        }
+    }
+}
+
+/// A literal as PHP's parser hands it on: it also joins the literals of
+/// `'a' . 'b'`. What the compiler folds later has no line of its own.
+pub(crate) fn is_literal_node(mut expression: &Expression) -> bool {
+    loop {
+        let literal = |e: &Expression| {
+            matches!(
+                e.kind,
+                E::Literal(Literal::Int(_) | Literal::Float(_) | Literal::String(_))
+            )
+        };
+        match &expression.kind {
+            E::Binary {
+                operator: BinaryOperator::Concat,
+                left,
+                right,
+            } if literal(right) => expression = left,
+            _ => return literal(expression),
         }
     }
 }

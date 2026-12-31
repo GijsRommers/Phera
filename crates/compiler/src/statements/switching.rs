@@ -3,7 +3,8 @@
 use phera_ast as ast;
 use phera_bytecode::Reg;
 
-use crate::expressions::operand_order::chosen_arm;
+use crate::expressions::matching::Folded;
+use crate::expressions::operand_order::{chosen_arm, is_literal_node};
 use crate::policies::DeclarationTiming;
 use crate::{
     CompileError, Compiler, Loop,
@@ -41,17 +42,28 @@ impl Compiler<'_> {
         let mut default = None;
         // What the test of a case leaves to clear where its body starts.
         let mut owned: Vec<(usize, Reg)> = vec![];
+        // PHP folds the cases while it looks for a jump table: up to the first
+        // that is no key, or a key of another kind. A folded case reports its
+        // comparison on the line of the subject.
         let mut looks_for_constants = true;
+        let mut kind = None;
+        let subject_line = self.lines.line(subject.span.start);
         for (i, case) in cases.iter().enumerate() {
             if let Some(expression) = &case.condition {
                 let expression = match looks_for_constants {
                     true => chosen_arm(expression),
                     false => expression,
                 };
-                looks_for_constants &= matches!(
-                    expression.kind,
-                    ast::ExpressionKind::Literal(ast::Literal::Int(_) | ast::Literal::String(_))
-                );
+                let folded = match looks_for_constants {
+                    true => self.folded_condition(expression),
+                    false => None,
+                };
+                looks_for_constants = matches!(folded, Some(Folded::Int | Folded::Text))
+                    && *kind.get_or_insert(folded) == folded;
+                let case_line = match folded.is_some() && !is_literal_node(expression) {
+                    true => subject_line,
+                    false => self.operand_line(expression),
+                };
                 let mark = self.mark_temporaries();
                 // A boolean switch compares two booleans exactly when its case
                 // is isset/empty. Branch on the quiet read in the case itself.
@@ -86,7 +98,7 @@ impl Compiler<'_> {
                         left: value,
                         right: rhs,
                     },
-                    self.operand_line(expression),
+                    case_line,
                 );
                 let operands = self.temporaries_since(operands);
                 self.release_all_but(&operands, dst, line);

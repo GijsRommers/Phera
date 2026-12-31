@@ -3,6 +3,8 @@
 use phera_ast::{Argument, Expression, ExpressionKind, Literal};
 use phera_bytecode::Constant;
 
+use crate::ir::Constant as KnownScalar;
+
 pub(super) struct LiteralSearch<'a> {
     pub(super) needle: &'a Expression,
     pub(super) haystack: Vec<Constant>,
@@ -28,7 +30,12 @@ impl LiteralSearch<'_> {
     }
 }
 
-pub(super) fn literal_search(arguments: &[Argument]) -> Option<LiteralSearch<'_>> {
+/// `known` gives the value of an element that PHP replaces by a literal, as
+/// it does with `self::GET`.
+pub(super) fn literal_search<'a>(
+    arguments: &'a [Argument],
+    known: impl Fn(&Expression) -> Option<KnownScalar>,
+) -> Option<LiteralSearch<'a>> {
     let (needle, haystack, strict) = match arguments {
         [needle, haystack] => (needle, haystack, false),
         [needle, haystack, strict] => {
@@ -55,14 +62,17 @@ pub(super) fn literal_search(arguments: &[Argument]) -> Option<LiteralSearch<'_>
             if item.key.is_some() || item.by_reference || item.spread {
                 return None;
             }
-            match &item.value.kind {
-                ExpressionKind::Literal(Literal::Int(value)) if strict => {
-                    Some(Constant::Int(*value))
+            let value = match &item.value.kind {
+                ExpressionKind::Literal(Literal::Int(value)) => KnownScalar::Int(*value),
+                ExpressionKind::Literal(Literal::String(value)) => {
+                    KnownScalar::Bytes(value.clone())
                 }
-                ExpressionKind::Literal(Literal::String(value))
-                    if strict || !phera_value::is_numeric(value) =>
-                {
-                    Some(Constant::String(value.clone()))
+                _ => known(&item.value)?,
+            };
+            match value {
+                KnownScalar::Int(value) if strict => Some(Constant::Int(value)),
+                KnownScalar::Bytes(value) if strict || !phera_value::is_numeric(&value) => {
+                    Some(Constant::String(value))
                 }
                 _ => None,
             }
