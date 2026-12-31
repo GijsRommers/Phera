@@ -28,6 +28,11 @@ use crate::calls::prepared_call::{CallFlags, PreparedCall};
 use crate::calls::sync_native::{LeanBody, PureNative, accepts_lean_window};
 use crate::fast::{ScalarStep, store};
 
+/// `str_replace` and `explode` on a longer text are left to their own
+/// functions, whose search prepares itself and then compares many bytes at a
+/// time. For a short text, one byte after another costs less.
+const SHORT_TEXT: usize = 256;
+
 const DEFAULT_TRIM_BYTES: &[u8] = b" \n\r\t\x0b\0";
 
 #[inline(never)]
@@ -152,7 +157,23 @@ impl Machine<'_> {
         }
         let name = callback.as_str_bytes()?;
         let id = self.registry.function_named(NameHash::of(name), name)?;
-        map_native_scalars(self.registry.function_at(id)?, input)
+        let Some(PreparedPure::Pure(pure)) = prepared_pure(self.native_answer(id)) else {
+            return None;
+        };
+        map_native_scalars(self.registry.function_at(id)?, pure, input)
+    }
+
+    /// `CodeTable::native_answer` of `id`, looked up when it is not known.
+    #[inline]
+    fn native_answer(&self, id: phera_extension_api::NativeId) -> u8 {
+        let answer = self.code.native_answer(id);
+        if answer != 0 {
+            return answer;
+        }
+        let entry = self.registry.function_at(id);
+        let answer = entry.map_or(1, |entry| prepared_answer(entry.name));
+        self.code.set_native_answer(id, answer);
+        answer
     }
 
     /// `compact()` in a function, of names that all are defined variables.
@@ -335,17 +356,7 @@ impl Machine<'_> {
         call: crate::calls::prepared_call::PreparedCall,
         id: phera_extension_api::NativeId,
     ) -> Step {
-        let answer = match self.code.native_answer(id) {
-            0 => {
-                let answer = self
-                    .registry
-                    .function_at(id)
-                    .map_or(1, |entry| prepared_answer(entry.name));
-                self.code.set_native_answer(id, answer);
-                answer
-            }
-            answer => answer,
-        };
+        let answer = self.native_answer(id);
         if answer == 1
             && let Some(step) = self.lean_prepared(position, destination, call, id)
         {
@@ -563,13 +574,13 @@ fn eval_slots(
 #[inline(never)]
 fn map_native_scalars(
     entry: &phera_extension_api::FunctionEntry,
+    pure: PureNative,
     input: &PhpArray,
 ) -> Option<Value> {
     entry.handler.sync_body()?;
     if entry.min_args() > 1 {
         return None;
     }
-    let pure = PureNative::for_name(entry.name)?;
     let mask = super::native_signature::exact_types(entry.params.first()?);
     let map = |value: &Value| {
         if matches!(value, Value::Array(_) | Value::Object(_))
@@ -950,23 +961,26 @@ fn eval_three(pure: PureNative, first: &Value, second: &Value, third: &Value) ->
             let search_bytes = first.as_str_bytes()?;
             let replace_bytes = second.as_str_bytes()?;
             let subject_bytes = third.as_str_bytes()?;
+            if subject_bytes.len() > SHORT_TEXT {
+                return None;
+            }
             if search_bytes.is_empty() {
                 return Some(third.clone());
             }
             let Some(first) = find_bytes(subject_bytes, search_bytes) else {
                 return Some(third.clone());
             };
-            let mut out = Vec::with_capacity(subject_bytes.len());
-            out.extend_from_slice(&subject_bytes[..first]);
-            out.extend_from_slice(replace_bytes);
+            let mut out = phera_value::StringBuilder::new();
+            out.push(&subject_bytes[..first]);
+            out.push(replace_bytes);
             let mut rest = &subject_bytes[first + search_bytes.len()..];
             while let Some(pos) = find_bytes(rest, search_bytes) {
-                out.extend_from_slice(&rest[..pos]);
-                out.extend_from_slice(replace_bytes);
+                out.push(&rest[..pos]);
+                out.push(replace_bytes);
                 rest = &rest[pos + search_bytes.len()..];
             }
-            out.extend_from_slice(rest);
-            Some(Value::from(out))
+            out.push(rest);
+            Some(Value::String(out.finish()))
         }
         _ => None,
     }
@@ -1012,7 +1026,7 @@ fn eval_substr(string: &[u8], offset: i64, length: Option<i64>) -> Option<Value>
 }
 
 fn eval_explode(sep: &[u8], subject: &[u8], limit: usize) -> Option<Value> {
-    if sep.is_empty() {
+    if sep.is_empty() || subject.len() > SHORT_TEXT {
         return None;
     }
     let parts = match sep {
