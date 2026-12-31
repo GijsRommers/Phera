@@ -27,6 +27,7 @@ pub use counter::Counter;
 mod expression;
 pub use expression::cached_return;
 mod lookup;
+pub mod loops;
 mod lower;
 mod methods;
 mod projection;
@@ -1364,6 +1365,8 @@ pub struct Exit {
     pub trace: bool,
     pub ip: usize,
     pub work: usize,
+    /// What a loop with calls wrote, for the VM to store.
+    pub left: Option<loops::Left>,
     writes: u32,
     window: Window,
 }
@@ -1392,6 +1395,10 @@ struct Body {
     layout: Layout,
     native: native::Native,
     slots: [u16; INPUTS],
+    /// Instead of a layout, for a loop with calls.
+    calls: Option<loops::Loop>,
+    /// How often its code was made anew for other kinds of values.
+    versions: u8,
 }
 
 impl Cache {
@@ -1428,6 +1435,7 @@ impl Cache {
             name,
             resolve,
             snapshot,
+            loops,
         } = request;
         if budget == 0 || code.len() > MAX_FUNCTION || ip >= code.len() {
             return None;
@@ -1435,6 +1443,9 @@ impl Cache {
         let index = self.index(dispatch, code, ip)?;
         let trace = self.trace;
         let cached = self.resident(index);
+        if cached && self.get(index, code, ip)?.calls.is_some() {
+            return self.run_loop(exit, index, (code, ip), loops?, budget, name);
+        }
         let window = &mut exit.window;
         let body = if cached {
             let b = self.get(index, code, ip)?;
@@ -1460,11 +1471,15 @@ impl Cache {
             b
         } else {
             self.defer(index, false);
-            let Some(plan) =
-                Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
-                    .ok()
-                    .filter(|p| p.loops && p.worth_compiling(false))
-            else {
+            let plan = Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
+                .ok()
+                .filter(|p| p.loops && p.worth_compiling(false));
+            if let Some(host) = loops.filter(|_| snapshot.is_none())
+                && self.compile_loop(index, (code, ip), host, (plan.is_some(), 0), name)
+            {
+                return self.run_loop(exit, index, (code, ip), host, budget, name);
+            }
+            let Some(plan) = plan else {
                 if trace {
                     eprintln!("jit miss {name} @{ip} {:?}", code[ip]);
                 }
@@ -1506,6 +1521,8 @@ impl Cache {
                 layout: plan.layout,
                 slots: offsets,
                 native,
+                calls: None,
+                versions: 0,
             })?
         };
         let (result, cursor) =
@@ -1544,6 +1561,81 @@ impl Cache {
         exit.writes = writes;
         Some(())
     }
+
+    /// Compiles the loop with calls at `ip`, if there is one. `whole` refuses
+    /// a loop that would leave some of its instructions to the VM.
+    fn compile_loop(
+        &mut self,
+        site: usize,
+        (code, ip): (&Code, usize),
+        host: &dyn loops::Host,
+        (whole, versions): (bool, u8),
+        name: &str,
+    ) -> bool {
+        let timer = self.trace.then(Instant::now);
+        let Some((calls, native)) = loops::build(host, ip, whole, self.trace) else {
+            return false;
+        };
+        if let Some(timer) = timer {
+            eprintln!(
+                "jit compile loop {name} @{ip} {} bytes {} us",
+                native.bytes(),
+                timer.elapsed().as_micros()
+            );
+        }
+        self.insert(Body {
+            site,
+            code: code.clone(),
+            start: ip,
+            layout: Layout::default(),
+            native,
+            slots: [u16::MAX; INPUTS],
+            calls: Some(calls),
+            versions,
+        })
+        .is_some()
+    }
+
+    fn run_loop(
+        &mut self,
+        exit: &mut Exit,
+        index: usize,
+        (code, ip): (&Code, usize),
+        host: &dyn loops::Host,
+        budget: usize,
+        name: &str,
+    ) -> Option<()> {
+        let body = self.get(index, code, ip)?;
+        let versions = body.versions;
+        let calls = body.calls.as_ref()?;
+        let mut left = calls.run(&body.native, host, ip, budget);
+        if left.is_none() {
+            // The kinds of the values have changed, or what is called.
+            let complete = calls.complete;
+            if versions >= loops::VERSIONS {
+                self.miss(index);
+                return None;
+            }
+            self.remove(index);
+            if self.compile_loop(index, (code, ip), host, (complete, versions + 1), name) {
+                let body = self.get(index, code, ip)?;
+                left = body.calls.as_ref()?.run(&body.native, host, ip, budget);
+            }
+        }
+        let left = left?;
+        self.hit(index);
+        if self.trace {
+            eprintln!(
+                "jit exit loop {name} @{ip} -> {} work={}",
+                left.ip, left.work
+            );
+        }
+        exit.ip = left.ip;
+        exit.work = left.work;
+        exit.trace = self.trace;
+        exit.left = Some(left);
+        Some(())
+    }
 }
 
 pub struct Request<'a> {
@@ -1558,6 +1650,8 @@ pub struct Request<'a> {
     pub budget: usize,
     pub name: &'a str,
     pub resolve: &'a dyn Fn(FunctionId) -> Option<Leaf>,
+    /// For loops that call functions. Without it they are left to the VM.
+    pub loops: Option<&'a dyn loops::Host>,
 }
 
 /// What `PHERA_JIT` stands for when it is not set.

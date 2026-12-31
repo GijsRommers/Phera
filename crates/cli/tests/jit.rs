@@ -140,10 +140,10 @@ echo methods(new Child), " ", direct(), "\n";
         assert!(out.status.success(), "{log}");
         assert_eq!(out.stdout, oracle.stdout, "{log}");
         for name in ["methods", "direct"] {
-            // "jit exit methods @10 -> 10 work=65536"
+            // "jit exit loop methods @10 -> 10 work=65536"
             let exits: Vec<(&str, &str)> = log
                 .lines()
-                .filter_map(|line| line.strip_prefix(&format!("jit exit {name} @")))
+                .filter_map(|line| line.strip_prefix(&format!("jit exit loop {name} @")))
                 .map(|line| {
                     let (from, rest) = line.split_once(" -> ").unwrap();
                     (from, rest.split_once(' ').unwrap().0)
@@ -157,6 +157,75 @@ echo methods(new Child), " ", direct(), "\n";
             assert!(slices.len() >= 5, "{log}");
             assert!(slices.iter().all(|(from, to)| from == to), "{log}");
             assert_ne!(last.0, last.1, "{log}");
+        }
+    }
+}
+
+/// Everything in the loop is in native code, also what it calls. Where that
+/// stops, PHP sees the calls that were finished and nothing of the one that
+/// was not.
+#[test]
+fn loops_with_several_calls_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/loops-with-calls.php"
+        ),
+        &[
+            "basics",
+            "floats",
+            "aliases",
+            "hands",
+            "statics",
+            "breaks",
+            "overflows",
+            "typeerror",
+            "throws",
+            "warns",
+            "kinds",
+            "objects",
+            "ids",
+            "maxed",
+        ],
+    );
+}
+
+/// An integer becomes a float with and without `strict_types`. Everything else
+/// that the two modes do differently is left to the VM.
+#[test]
+fn loops_that_call_into_a_file_with_other_strictness_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/strict-calls.php"
+        ),
+        &["strict_loop", "weak_loop", "weak_result"],
+    );
+}
+
+fn native_loops_agree_with_php(file: &str, native: &[&str]) {
+    let php = phera_extension_api::testing::oracle::find_php().expect("PHP 8.5 required");
+    let oracle = Command::new(php).arg("-n").arg(file).output().unwrap();
+    assert!(oracle.status.success(), "{oracle:?}");
+    for enabled in ["0", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_phera"))
+            .env("PHERA_JIT", enabled)
+            .env("PHERA_JIT_TRACE", "1")
+            .arg(file)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&oracle.stdout),
+            "PHERA_JIT={enabled}"
+        );
+        for name in native {
+            let ran = log.lines().any(|line| {
+                line.starts_with(&format!("jit exit loop {name} ")) && !line.ends_with("work=0")
+            });
+            assert_eq!(ran, enabled == "1", "{name}\n{log}");
         }
     }
 }

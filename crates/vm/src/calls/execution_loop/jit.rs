@@ -8,6 +8,8 @@ use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
 use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, SiteArgument, TypeMask};
 use phera_jit::{LookupExit, Method, MethodKind};
 
+mod loops;
+
 /// Live slots never enter a code cache. One native slice cannot run PHP,
 /// so the same guard can bind all writes again at the commit boundary.
 struct CounterSlots<'a> {
@@ -285,6 +287,10 @@ impl Machine<'_> {
             constants: &self.code.unit_cache(facts).constants,
             name: &function.name,
             budget: YIELD_AFTER_STEPS.saturating_sub(self.work),
+            loops: Some(&loops::LoopHost {
+                machine: self,
+                position,
+            }),
         };
         let mut result = None;
         let exit = phera_jit::run_guarded(
@@ -467,6 +473,9 @@ impl Machine<'_> {
                 .next = next;
         }
         let lookup = exit.lookup;
+        if let Some(left) = exit.left.take() {
+            self.store_loop(position, left);
+        }
         exit.commit_in_place(|r, v| *self.registers.slot_mut_at(base + r).unwrap() = v);
         // Release untaken inputs before a return or terminal VM effect.
         // Their temporary owners must not extend lifetimes or trigger COW.
@@ -1411,7 +1420,7 @@ impl Machine<'_> {
                     // Without a bound receiver only an actual static
                     // method can pass. In particular self::instance()
                     // must retain the caller's PHP frame.
-                    let target = self.jit_static_target(caller, ip, false, || {
+                    let (target, _) = self.jit_static_target(caller, ip, false, || {
                         self.current_context()?.called_index()
                     })?;
                     let argument = match code.get(1)? {
@@ -1580,6 +1589,7 @@ impl Machine<'_> {
                         Some(Some(Value::Object(_)))
                     );
                 self.jit_static_target(caller, ip, this, || self.current_context()?.called_index())?
+                    .0
             }
             Instruction::InitMethodCall { receiver, method } => {
                 let at = if phera_jit::this_call(&facts.instructions, position.ip, ip) {
@@ -1610,17 +1620,19 @@ impl Machine<'_> {
         self.jit_literal_method(target)
     }
 
+    /// The function that a static call reaches, and whether it is a method
+    /// that gets the caller's `$this`.
     fn jit_static_target(
         &self,
         caller: FunctionIndex,
         ip: usize,
         this: bool,
         called: impl Fn() -> Option<crate::classes::ClassIndex>,
-    ) -> Option<FunctionIndex> {
+    ) -> Option<(FunctionIndex, bool)> {
         use phera_bytecode::name_keys::{key_parent, key_self, key_static};
         if let Some(site) = self.jit_static_site(caller, ip, &called) {
-            return (site.call.mode != crate::unit_caches::StaticCallMode::Instance || this)
-                .then_some(site.call.function);
+            let instance = site.call.mode == crate::unit_caches::StaticCallMode::Instance;
+            return (!instance || this).then_some((site.call.function, instance));
         }
         // Tier 2 can have run the loop without populating a static site.
         // Resolve only public, unshadowed user methods of live classes.
@@ -1657,7 +1669,7 @@ impl Machine<'_> {
         {
             return None;
         }
-        packed.user_function()
+        Some((packed.user_function()?, !packed.is_static()))
     }
 
     fn jit_static_site(
@@ -1756,7 +1768,7 @@ impl Machine<'_> {
                     if self.stack.depth() + 2 > self.frame_limit {
                         return None;
                     }
-                    let nested = self.jit_static_target(target, ip, true, || {
+                    let (nested, _) = self.jit_static_target(target, ip, true, || {
                         Some(
                             object
                                 .class

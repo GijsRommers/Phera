@@ -69,6 +69,7 @@ fn worker_cache_survives_more_than_64_bodies_and_releases_all_mappings() {
                 let execute = || {
                     run(
                         Request {
+                            loops: None,
                             function: None,
                             snapshot: None,
                             code,

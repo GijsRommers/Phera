@@ -196,6 +196,23 @@ impl Cache {
         }
     }
 
+    fn take(&mut self, id: usize) -> Body {
+        let old = self.bodies.swap_remove(id);
+        self.sites[old.site].body = 0;
+        if let Some(moved) = self.bodies.get(id) {
+            self.sites[moved.site].body = id as u16 + 1;
+        }
+        self.bytes -= old.native.bytes();
+        old
+    }
+
+    /// Drops the code of a site, so that other code can come in its place.
+    pub(super) fn remove(&mut self, index: usize) {
+        if let Some(id) = self.sites[index].body.checked_sub(1) {
+            self.take(id.into());
+        }
+    }
+
     fn evict(&mut self) {
         loop {
             if self.hand >= self.bodies.len() {
@@ -207,18 +224,13 @@ impl Cache {
                 self.hand += 1;
                 continue;
             }
-            victim.body = 0;
             victim.heat = 0;
             victim.expression = false;
             victim.misses = 0;
-            let old = self.bodies.swap_remove(self.hand);
-            if let Some(moved) = self.bodies.get(self.hand) {
-                self.sites[moved.site].body = self.hand as u16 + 1;
-            }
+            let old = self.take(self.hand);
             // Advance even if no entry needed a second chance. Otherwise
             // swap_remove would keep cycling between the two newest bodies.
             self.hand += 1;
-            self.bytes -= old.native.bytes();
             if self.trace {
                 eprintln!("jit evict @{} {} bytes", old.start, old.native.bytes());
             }
@@ -279,6 +291,7 @@ mod tests {
         let result = cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 code,
                 ip: 0,

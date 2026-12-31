@@ -86,6 +86,28 @@ and every send intact. A zero-argument method combining literal results
 can supply a loop invariant after checking each target and the nested
 frame limit. Each omitted call spends one work unit.
 
+A loop that calls PHP functions gets a body of its own kind, from
+[`loops`](src/loops/mod.rs). The bytecode of the loop and of every function it
+calls becomes one native body: at most 256 instructions, 64 calls and four
+calls deep. It reads and writes copies of the registers and of up to 32
+declared properties. Values are kept by object and slot, so two names for one
+object see each other's writes. A check that fails inside a call leaves the
+loop as it was before the outermost call, with the calls before it finished,
+and the VM makes that call from the start. The compiler knows one kind for each
+value (null, boolean, integer, float or an object of the loop). When the kinds
+differ at entry the body is compiled again, at most eight times. Every entry
+proves which registers hold the same object, which function each call reaches
+from its scope, and the slot, type and visibility of each property. The body
+keeps the bytecode of its callees alive and holds no class, function number or
+address of a request. These loops are only compiled at run time. A package keeps the
+regions described above.
+
+A callee is left to the VM when its call does more than run its instructions:
+attributes, references, variadics, static variables, handlers, generators and
+functions that look at their arguments. An argument, result or property value
+must fit its type as it is, or be an integer for a float, which PHP converts
+with and without strict types.
+
 Forward branches can leave at a PHP return or the start of an unsupported
 arm. Optional parameters branch on presence, including explicit null.
 Quiet tests distinguish missing slots from ordinary reads. Float truth
