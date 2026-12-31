@@ -2,6 +2,7 @@
 
 use phera_ast::{Expression, ExpressionKind, Parameter};
 
+use crate::context::LiteralMember;
 use crate::{CompileError, Compiler, constant, ir::Constant, type_name};
 
 impl Compiler<'_> {
@@ -82,12 +83,14 @@ impl Compiler<'_> {
         Ok(Some(keys.numeric))
     }
 
-    /// Keep a type name only, without retaining initializer values or IR.
+    /// Keep the kind of a constant, and its value when that is one scalar.
+    /// Reading a deprecated constant warns, so its value stays out.
     pub(crate) fn remember_literal_member(
         &mut self,
         name: &str,
         expression: &Expression,
         ty: Option<&str>,
+        deprecated: bool,
         line: usize,
     ) -> Result<(), CompileError> {
         let value = crate::expressions::operand_order::chosen_arm(expression);
@@ -97,6 +100,9 @@ impl Compiler<'_> {
             self.literal_kind(value)
         };
         if let Some(mut kind) = kind {
+            let mut scalar = crate::expressions::match_constants::match_constant(value)
+                .filter(|_| !deprecated)
+                .and_then(own_scalar);
             if kind == "int"
                 && let Some(ty) = ty
             {
@@ -105,10 +111,19 @@ impl Compiler<'_> {
                 let mut members = ty.trim_start_matches('?').split('|');
                 if members.clone().any(|t| t == "float") && !members.any(|t| t == "int") {
                     kind = "float";
+                    if let Some(Constant::Int(value)) = scalar {
+                        scalar = Some(Constant::Float(value as f64));
+                    }
                 }
             }
             let members = self.literal_members.get_or_insert_with(Default::default);
-            std::rc::Rc::make_mut(members).insert(name.to_owned(), kind);
+            std::rc::Rc::make_mut(members).insert(
+                name.to_owned(),
+                LiteralMember {
+                    kind,
+                    value: scalar,
+                },
+            );
         }
         Ok(())
     }
@@ -122,7 +137,7 @@ impl Compiler<'_> {
             } if matches!(&class.kind, ExpressionKind::Name(n)
                     if n.kind == NameKind::Unqualified && n.text.eq_ignore_ascii_case("self")) =>
             {
-                self.literal_members.as_ref()?.get(&name.name).copied()
+                Some(self.literal_members.as_ref()?.get(&name.name)?.kind)
             }
             ExpressionKind::Literal(phera_ast::Literal::String(_)) => Some("string"),
             ExpressionKind::Unary { .. } | ExpressionKind::Binary { .. } => {
@@ -234,6 +249,18 @@ impl LiteralKeys {
         self.numeric = self.numeric.saturating_add(count);
         self.next <= i128::from(i64::MAX) + 1
     }
+}
+
+/// The value as the code can load it.
+fn own_scalar(value: phera_value::Value) -> Option<Constant> {
+    use phera_value::Value;
+    Some(match value {
+        Value::Null => Constant::Null,
+        Value::Int(value) => Constant::Int(value),
+        Value::Boolean(value) => Constant::Bool(value.get()),
+        Value::Double(value) => Constant::Float(value.get()),
+        _ => Constant::Bytes(value.as_str_bytes()?.to_vec()),
+    })
 }
 
 fn constant_kind(value: &Constant) -> &'static str {

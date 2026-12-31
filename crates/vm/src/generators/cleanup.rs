@@ -271,6 +271,14 @@ impl Vm {
                 .is_some_and(|queue| queue.pending.get())
     }
 
+    /// Whether the request has a generator now: each one refers to the queue
+    /// it is released into, and nothing else does while PHP code runs.
+    pub(crate) fn generators_alive(&self) -> bool {
+        self.generator_releases
+            .as_ref()
+            .is_some_and(|queue| Rc::weak_count(queue) > 0)
+    }
+
     /// A generator still alive in the last destructor phase of the request:
     /// PHP destroys it there, which runs its pending `finally` blocks, as a
     /// release would. Afterwards it counts as finished.

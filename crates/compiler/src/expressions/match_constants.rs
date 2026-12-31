@@ -15,6 +15,15 @@ enum Step<'a> {
 }
 
 pub(crate) fn match_constant(condition: &Expression) -> Option<Value> {
+    fold(condition, &|_| None)
+}
+
+/// `known` gives the value of an operand that PHP replaces by a literal,
+/// such as `self::LIMIT`.
+pub(crate) fn fold(
+    condition: &Expression,
+    known: &dyn Fn(&Expression) -> Option<Value>,
+) -> Option<Value> {
     if let E::Literal(literal) = &condition.kind {
         return Some(scalar(literal));
     }
@@ -22,7 +31,7 @@ pub(crate) fn match_constant(condition: &Expression) -> Option<Value> {
         condition.kind,
         E::Binary { .. } | E::Unary { .. } | E::Array(_)
     ) {
-        return None;
+        return known(condition);
     }
     let mut work = vec![Step::Expression(condition)];
     let mut results = Vec::new();
@@ -47,7 +56,7 @@ pub(crate) fn match_constant(condition: &Expression) -> Option<Value> {
                     work.push(Step::Expression(operand));
                     continue;
                 }
-                _ => return None,
+                _ => known(expression)?,
             },
             Step::Binary(operator) => {
                 let right = results.pop()?;

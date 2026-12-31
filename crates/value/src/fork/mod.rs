@@ -150,6 +150,8 @@ pub struct Fork<'n> {
     /// of its original: `WeakMap` entries are tagged with identities.
     pub(crate) identities: HashMap<usize, usize>,
     references: HashMap<usize, Shared<RefCell<Value>>>,
+    /// How many there were, once [`Fork::release_references`] let them go.
+    references_made: usize,
     resources: HashMap<usize, Shared<Resource>>,
     pub(crate) arrays: HashMap<usize, Shared<crate::PhpArray>>,
     /// The marks of arrays that loops by reference walk, with their copies'.
@@ -245,6 +247,7 @@ impl<'n> Fork<'n> {
                 layout.map_or(object_hint / 4, |layout| layout.references),
                 &hasher,
             ),
+            references_made: 0,
             resources: sized_map(layout.map_or(0, |layout| layout.resources), &hasher),
             arrays: sized_map(
                 layout.map_or(object_hint / 2, |layout| layout.arrays),
@@ -297,7 +300,7 @@ impl<'n> Fork<'n> {
             indexed_objects,
             object_slots,
             other_objects,
-            references: self.references.len(),
+            references: self.references.len().max(self.references_made),
             resources: self.resources.len(),
             arrays: self.arrays.len().saturating_sub(pure_arrays.len()),
             native_copies: self.native_copies.as_ref().map_or(0, HashMap::len),
@@ -474,6 +477,13 @@ impl<'n> Fork<'n> {
         self.references.insert(address, copy.clone());
         self.unfilled_references.push((cell.clone(), copy.clone()));
         copy
+    }
+
+    /// Lets go of the copied reference cells once everything has its copy:
+    /// each then has the owners that the graph gives it, and no other.
+    pub fn release_references(&mut self) {
+        debug_assert!(self.unfilled_references.is_empty());
+        self.references_made = std::mem::take(&mut self.references).len();
     }
 
     /// Records that a value cannot be copied. The first refusal is the one
