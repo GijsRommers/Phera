@@ -227,6 +227,8 @@ struct Layout {
     empty_end: Option<usize>,
     effect: Option<usize>,
     arguments: u32,
+    // The work that the calls in one round of a loop count for.
+    round_calls: u32,
 }
 
 struct Plan<'a> {
@@ -1122,6 +1124,19 @@ impl<'a> Plan<'a> {
             layout.return_only = matches!(code[0],
                 I::FetchProp { dst, .. } | I::CallMethod { dst, .. } |
                 I::LoadConst {dst, ..} | I::Move {dst, ..} if dst == src);
+        }
+        if backedge {
+            let method = layout.method.map_or(0, |(_, method)| match method.kind {
+                MethodKind::Constant { calls } => u32::from(calls),
+                _ => 1,
+            });
+            let direct: u32 = layout.calls.iter().map(|(_, l)| u32::from(l.depth)).sum();
+            let prepared = code[start..end]
+                .iter()
+                .enumerate()
+                .filter(|&(i, op)| methods::init(op) && input_mask & (1 << i) != 0)
+                .count();
+            layout.round_calls = method + direct + prepared as u32;
         }
         Ok(Self {
             start,

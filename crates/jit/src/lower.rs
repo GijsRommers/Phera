@@ -26,6 +26,7 @@ struct Lower<'a> {
     vars: [Option<Pair<Variable>>; REGS],
     hints: [u64; REGS + INPUTS],
     budget: Variable,
+    round_calls: i64,
     exit: Block,
     ip: usize,
     helper: Option<FuncRef>,
@@ -528,9 +529,27 @@ impl Lower<'_> {
             self.b.def_var(self.budget, remaining);
             let resume = self.int(to as i64);
             let more = self.b.create_block();
-            self.b
-                .ins()
-                .brif(remaining, more, &[], self.exit, &[resume.into()]);
+            if self.round_calls == 0 {
+                self.b
+                    .ins()
+                    .brif(remaining, more, &[], self.exit, &[resume.into()]);
+            } else {
+                // Without enough left for the calls of another round, the
+                // slice ends here. Halfway through a round nothing would lead
+                // back into this region, and the next slice would run in the
+                // interpreter or in Tier 2.
+                let enough = self.b.ins().icmp_imm_s(
+                    IntCC::UnsignedGreaterThan,
+                    remaining,
+                    self.round_calls,
+                );
+                let spent = self.b.create_block();
+                self.b.ins().brif(enough, more, &[], spent, &[]);
+                self.b.switch_to_block(spent);
+                let none = self.int(0);
+                self.b.def_var(self.budget, none);
+                self.b.ins().jump(self.exit, &[resume.into()]);
+            }
             self.b.switch_to_block(more);
         }
         if let Some(&block) = to.checked_sub(start).and_then(|i| blocks.get(i)) {
@@ -586,6 +605,7 @@ pub(super) fn emit(
         vars: [None; REGS],
         hints: window.tags,
         budget,
+        round_calls: plan.layout.round_calls.into(),
         exit,
         ip: plan.start,
         helper,
