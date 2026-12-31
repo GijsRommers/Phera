@@ -28,7 +28,8 @@ use crate::code_table::{FunctionIndex, LoadParts};
 
 /// Tier-2 eligibility for a new revision, folded into the worker template.
 ///
-/// Packs 4 bits per function (`FastCandidate`, 16 functions per `u64`).
+/// Packs 4 bits per function (3 for the `FastCandidate`, 1 for a native start,
+/// 16 functions per `u64`).
 #[derive(Clone, Default)]
 pub(crate) enum FastCandidates {
     /// No function in this unit is a Tier-2 candidate.
@@ -47,10 +48,9 @@ impl FastCandidates {
         use crate::function_facts::FastCandidate;
         let total = 1 + unit.functions.len();
         let mut words = vec![0u64; total.div_ceil(16)];
-        let mut mark = |offset: usize, kind: FastCandidate| {
-            if kind != FastCandidate::None {
-                words[offset / 16] |= u64::from(kind as u8) << ((offset % 16) * 4);
-            }
+        let mut mark = |offset: usize, (kind, native): (FastCandidate, bool)| {
+            let bits = u64::from(kind as u8 | u8::from(native) << 3);
+            words[offset / 16] |= bits << ((offset % 16) * 4);
         };
         mark(0, FastCandidate::classify(&unit.main, None));
         for (idx, func) in unit.functions.iter().enumerate() {
@@ -68,22 +68,18 @@ impl FastCandidates {
         matches!(self, Self::None)
     }
 
+    /// The kind of a function, and whether native code can start with it.
     #[inline(always)]
-    pub(crate) fn get(&self, offset: usize) -> crate::function_facts::FastCandidate {
+    pub(crate) fn get(&self, offset: usize) -> (crate::function_facts::FastCandidate, bool) {
         use crate::function_facts::FastCandidate;
-        match self {
-            Self::None => FastCandidate::None,
-            Self::Small(mask) => {
-                if offset < 16 {
-                    FastCandidate::from_bits(((mask >> (offset * 4)) & 0b1111) as u8)
-                } else {
-                    FastCandidate::None
-                }
-            }
-            Self::Large(words) => words.get(offset / 16).map_or(FastCandidate::None, |word| {
-                FastCandidate::from_bits(((word >> ((offset % 16) * 4)) & 0b1111) as u8)
-            }),
-        }
+        let word = match self {
+            Self::None => 0,
+            Self::Small(mask) if offset < 16 => *mask,
+            Self::Small(_) => 0,
+            Self::Large(words) => words.get(offset / 16).copied().unwrap_or(0),
+        };
+        let bits = (word >> ((offset % 16) * 4)) as u8;
+        (FastCandidate::from_bits(bits & 0b111), bits & 0b1000 != 0)
     }
 }
 
@@ -173,24 +169,27 @@ impl WorkerCode {
 
     /// A file keeps its numbers and unbound facts together. Its template
     /// holds no unit, so a dead revision can give both back on the next load.
-    pub(crate) fn load(&self, unit: &Arc<CompiledUnit>, leases: &Leases) -> Rc<LoadParts> {
+    ///
+    /// Also whether the numbers are the file's in every request, and not
+    /// among `leases`.
+    pub(crate) fn load(&self, unit: &Arc<CompiledUnit>, leases: &Leases) -> (Rc<LoadParts>, bool) {
         let count = 1 + unit.functions.len() as u32;
         let mut numbering = self.numbering.borrow_mut();
         let Some(metadata) = &unit.metadata else {
             let first = numbering.take(count);
             leases.ranges.borrow_mut().push((first, count));
-            return Rc::new(LoadParts::make(unit, FunctionIndex(first)));
+            return (Rc::new(LoadParts::make(unit, FunctionIndex(first))), false);
         };
         let id = metadata.id as usize;
         if let Some(Some(parts)) = numbering.templates.get(id) {
             if std::ptr::eq(parts.source.as_ptr(), Arc::as_ptr(unit)) {
-                return parts.clone();
+                return (parts.clone(), true);
             }
             // A copied unit may still carry the original metadata ID. Its
             // instructions can differ, so give it request-local numbers.
             let first = numbering.take(count);
             leases.ranges.borrow_mut().push((first, count));
-            return Rc::new(LoadParts::make(unit, FunctionIndex(first)));
+            return (Rc::new(LoadParts::make(unit, FunctionIndex(first))), false);
         }
         numbering.give_back_dead_revisions();
         let first = numbering.take(count);
@@ -204,7 +203,7 @@ impl WorkerCode {
             unit: Arc::downgrade(unit),
             range: (first, count),
         });
-        parts
+        (parts, true)
     }
 
     pub(crate) fn template(&self, id: u32) -> Option<Rc<LoadParts>> {
@@ -272,15 +271,15 @@ mod tests {
         let worker = Rc::new(WorkerCode::default());
         let (a, b) = (unit("<?php function a() {}"), unit("<?php function b() {}"));
         let first = Leases::new(&worker);
-        let a_first = worker.load(&a, &first).first.0;
-        let b_first = worker.load(&b, &first).first.0;
+        let a_first = worker.load(&a, &first).0.first.0;
+        let b_first = worker.load(&b, &first).0.first.0;
         let second = Leases::new(&worker);
         assert_eq!(
-            worker.load(&b, &second).first.0,
+            worker.load(&b, &second).0.first.0,
             b_first,
             "the same in every request"
         );
-        assert_eq!(worker.load(&a, &second).first.0, a_first);
+        assert_eq!(worker.load(&a, &second).0.first.0, a_first);
         let leased = worker.lease_one(&second);
         drop(second);
         let third = Leases::new(&worker);
@@ -296,10 +295,10 @@ mod tests {
         let worker = Rc::new(WorkerCode::default());
         let leases = Leases::new(&worker);
         let old = unit("<?php function f() {} function g() {}");
-        let old_first = worker.load(&old, &leases).first.0;
+        let old_first = worker.load(&old, &leases).0.first.0;
         drop(old);
         let new = unit("<?php function f() {} function g() {}");
-        assert_eq!(worker.load(&new, &leases).first.0, old_first);
+        assert_eq!(worker.load(&new, &leases).0.first.0, old_first);
     }
 
     #[test]
@@ -307,21 +306,19 @@ mod tests {
         let worker = Rc::new(WorkerCode::default());
         let leases = Leases::new(&worker);
         let plain = unit("<?php function f() { return 1; }");
-        let first = worker.load(&plain, &leases);
+        let (first, _) = worker.load(&plain, &leases);
         assert!(super::FastCandidates::scan(&plain).is_none());
-        assert!(Rc::ptr_eq(&first, &worker.load(&plain, &leases)));
+        assert!(Rc::ptr_eq(&first, &worker.load(&plain, &leases).0));
         let hot = unit(
             "<?php function sum($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $i; } return $s; }",
         );
-        let other = worker.load(&hot, &leases);
+        let (other, _) = worker.load(&hot, &leases);
         let candidates = super::FastCandidates::scan(&hot);
-        assert_eq!(
-            candidates.get(0),
-            crate::function_facts::FastCandidate::None
-        );
-        assert_eq!(candidates.get(1), crate::function_facts::FastCandidate::All);
+        use crate::function_facts::FastCandidate;
+        assert_eq!(candidates.get(0), (FastCandidate::None, false));
+        assert_eq!(candidates.get(1).0, FastCandidate::All);
         assert!(!Rc::ptr_eq(&first, &other));
-        assert!(Rc::ptr_eq(&other, &worker.load(&hot, &leases)));
+        assert!(Rc::ptr_eq(&other, &worker.load(&hot, &leases).0));
         let id = hot.metadata.as_ref().unwrap().id;
         drop(hot);
         worker.load(&unit("<?php"), &leases);

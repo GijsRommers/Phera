@@ -27,6 +27,7 @@ pub use counter::Counter;
 mod expression;
 pub use expression::cached_return;
 mod lookup;
+pub mod loops;
 mod lower;
 mod methods;
 mod projection;
@@ -227,6 +228,8 @@ struct Layout {
     empty_end: Option<usize>,
     effect: Option<usize>,
     arguments: u32,
+    // The work that the calls in one round of a loop count for.
+    round_calls: u32,
 }
 
 struct Plan<'a> {
@@ -234,6 +237,12 @@ struct Plan<'a> {
     ops: &'a [I],
     skipped: u64,
     input_mask: u64,
+    /// The region goes round a loop by itself, or leads straight into a
+    /// `foreach` that does. Going into native code and out
+    /// again costs as much as 40 to 65 instructions in the interpreter, and a
+    /// region has at most [`MAX_OPS`] of them: without a loop it cannot
+    /// earn that back.
+    loops: bool,
     layout: Layout,
 }
 
@@ -993,8 +1002,15 @@ impl<'a> Plan<'a> {
                 break;
             }
         }
+        let mut loops = backedge;
         if iteration {
-            layout.iteration = Some(snapshot::Iteration::new(code, start, end));
+            let round = snapshot::Iteration::new(code, start, end);
+            loops = round.backedge.is_some();
+            layout.iteration = Some(round);
+        } else if end > start && matches!(code[end - 1], I::IterStart { .. }) {
+            // The VM goes straight on into the loop over the array.
+            loops = Self::inspect_region(code, end, resolve, method, package)
+                .is_ok_and(|walk| walk.loops);
         }
         // An update can be delayed only through scalar work. Nothing may
         // read or change an object, call PHP, release a value or enter the
@@ -1110,11 +1126,25 @@ impl<'a> Plan<'a> {
                 I::FetchProp { dst, .. } | I::CallMethod { dst, .. } |
                 I::LoadConst {dst, ..} | I::Move {dst, ..} if dst == src);
         }
+        if backedge {
+            let method = layout.method.map_or(0, |(_, method)| match method.kind {
+                MethodKind::Constant { calls } => u32::from(calls),
+                _ => 1,
+            });
+            let direct: u32 = layout.calls.iter().map(|(_, l)| u32::from(l.depth)).sum();
+            let prepared = code[start..end]
+                .iter()
+                .enumerate()
+                .filter(|&(i, op)| methods::init(op) && input_mask & (1 << i) != 0)
+                .count();
+            layout.round_calls = method + direct + prepared as u32;
+        }
         Ok(Self {
             start,
             ops: &code[start..end],
             skipped,
             input_mask,
+            loops,
             layout,
         })
     }
@@ -1335,6 +1365,8 @@ pub struct Exit {
     pub trace: bool,
     pub ip: usize,
     pub work: usize,
+    /// What a loop with calls wrote, for the VM to store.
+    pub left: Option<loops::Left>,
     writes: u32,
     window: Window,
 }
@@ -1356,12 +1388,33 @@ impl Exit {
     }
 }
 
+/// Each kind of native code with what it takes to run it.
+enum Made {
+    Region(native::Native),
+    /// Has no layout. Its code was made anew `versions` times for other kinds
+    /// of values.
+    Loop {
+        calls: loops::Loop,
+        native: Box<native::LoopCode>,
+        versions: u8,
+    },
+}
+
+impl Made {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Region(native) => native.bytes(),
+            Self::Loop { native, .. } => native.bytes(),
+        }
+    }
+}
+
 struct Body {
     site: usize,
     code: Code,
     start: usize,
     layout: Layout,
-    native: native::Native,
+    made: Made,
     slots: [u16; INPUTS],
 }
 
@@ -1399,20 +1452,17 @@ impl Cache {
             name,
             resolve,
             snapshot,
+            loops,
         } = request;
         if budget == 0 || code.len() > MAX_FUNCTION || ip >= code.len() {
-            return None;
-        }
-        // A one-instruction foreach would cross the Rust/native boundary
-        // for every element. Tier 2 keeps the cursor and body together.
-        if snapshot.is_some_and(|s| s.tier_two && s.array.len() >= WORTH_ENTERING)
-            && matches!(code.get(ip + 2), Some(I::Jump { target }) if target.index() == ip)
-        {
             return None;
         }
         let index = self.index(dispatch, code, ip)?;
         let trace = self.trace;
         let cached = self.resident(index);
+        if cached && matches!(self.get(index, code, ip)?.made, Made::Loop { .. }) {
+            return self.run_loop(exit, index, (code, ip), loops?, budget, name);
+        }
         let window = &mut exit.window;
         let body = if cached {
             let b = self.get(index, code, ip)?;
@@ -1438,11 +1488,15 @@ impl Cache {
             b
         } else {
             self.defer(index, false);
-            let Some(plan) =
-                Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
-                    .ok()
-                    .filter(|p| p.worth_compiling(false))
-            else {
+            let plan = Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
+                .ok()
+                .filter(|p| p.loops && p.worth_compiling(false));
+            if let Some(host) = loops.filter(|_| snapshot.is_none())
+                && self.compile_loop(index, (code, ip), host, (plan.is_some(), 0), name)
+            {
+                return self.run_loop(exit, index, (code, ip), host, budget, name);
+            }
+            let Some(plan) = plan else {
                 if trace {
                     eprintln!("jit miss {name} @{ip} {:?}", code[ip]);
                 }
@@ -1483,13 +1537,16 @@ impl Cache {
                 start: ip,
                 layout: plan.layout,
                 slots: offsets,
-                native,
+                made: Made::Region(native),
             })?
+        };
+        let Made::Region(native) = &body.made else {
+            return None;
         };
         let (result, cursor) =
             body.layout
                 .invoke(window, snapshot, budget as u64, |window, budget| {
-                    body.native.invoke(window, budget, slots)
+                    native.invoke(window, budget, slots)
                 })?;
         let next = result as u32 as usize;
         let effect = next == EFFECT;
@@ -1504,12 +1561,9 @@ impl Cache {
         let counter = body.layout.method.and_then(|(_, method)| {
             matches!(method.kind, MethodKind::Counter { .. }).then_some(window.bits[REGS] as i64)
         });
-        // As in the VM's WORTH_ENTERING check, let Tier 2 run uninterrupted
-        // after short slices. Only defer future attempts. This exit still
-        // owns all writes up to the exact resume IP, even on a guard miss.
-        if ip != 0 && body.layout.iteration.is_none() && work < WORTH_ENTERING && work < budget {
-            self.defer(index, false);
-        } else if next == ip && work == 0 && !effect {
+        // The VM leaves out a function whose loops are short. This exit owns
+        // all writes up to the exact resume IP, even on a guard miss.
+        if next == ip && work == 0 && !effect {
             self.miss(index);
         } else if cached {
             self.hit(index);
@@ -1523,6 +1577,91 @@ impl Cache {
         exit.effect = effect;
         exit.work = work;
         exit.writes = writes;
+        Some(())
+    }
+
+    /// Compiles the loop with calls at `ip`, if there is one. `whole` refuses
+    /// a loop that would leave some of its instructions to the VM.
+    fn compile_loop(
+        &mut self,
+        site: usize,
+        (code, ip): (&Code, usize),
+        host: &dyn loops::Host,
+        (whole, versions): (bool, u8),
+        name: &str,
+    ) -> bool {
+        let timer = self.trace.then(Instant::now);
+        let Some((calls, native)) = loops::build(host, ip, whole, self.trace) else {
+            return false;
+        };
+        if let Some(timer) = timer {
+            eprintln!(
+                "jit compile loop {name} @{ip} {} bytes {} us",
+                native.bytes(),
+                timer.elapsed().as_micros()
+            );
+        }
+        self.insert(Body {
+            site,
+            code: code.clone(),
+            start: ip,
+            layout: Layout::default(),
+            made: Made::Loop {
+                calls,
+                native: Box::new(native),
+                versions,
+            },
+            slots: [u16::MAX; INPUTS],
+        })
+        .is_some()
+    }
+
+    fn run_loop(
+        &mut self,
+        exit: &mut Exit,
+        index: usize,
+        (code, ip): (&Code, usize),
+        host: &dyn loops::Host,
+        budget: usize,
+        name: &str,
+    ) -> Option<()> {
+        let Made::Loop {
+            calls,
+            native,
+            versions,
+        } = &self.get(index, code, ip)?.made
+        else {
+            return None;
+        };
+        let versions = *versions;
+        let mut left = calls.run(native, host, ip, budget);
+        if left.is_none() {
+            // The kinds of the values have changed, or what is called.
+            let complete = calls.complete;
+            if versions >= loops::VERSIONS {
+                self.miss(index);
+                return None;
+            }
+            self.remove(index);
+            if self.compile_loop(index, (code, ip), host, (complete, versions + 1), name) {
+                let Made::Loop { calls, native, .. } = &self.get(index, code, ip)?.made else {
+                    return None;
+                };
+                left = calls.run(native, host, ip, budget);
+            }
+        }
+        let left = left?;
+        self.hit(index);
+        if self.trace {
+            eprintln!(
+                "jit exit loop {name} @{ip} -> {} work={}",
+                left.ip, left.work
+            );
+        }
+        exit.ip = left.ip;
+        exit.work = left.work;
+        exit.trace = self.trace;
+        exit.left = Some(left);
         Some(())
     }
 }
@@ -1539,6 +1678,8 @@ pub struct Request<'a> {
     pub budget: usize,
     pub name: &'a str,
     pub resolve: &'a dyn Fn(FunctionId) -> Option<Leaf>,
+    /// For loops that call functions. Without it they are left to the VM.
+    pub loops: Option<&'a dyn loops::Host>,
 }
 
 /// What `PHERA_JIT` stands for when it is not set.
@@ -1550,12 +1691,15 @@ pub fn disable_by_default() {
     ON_BY_DEFAULT.store(false, Ordering::Relaxed);
 }
 
+/// What `PHERA_JIT` says, if it is set: `0` turns off all native code, also
+/// that of a package.
+fn asked_for() -> Option<bool> {
+    std::env::var_os("PHERA_JIT").map(|value| value != "0")
+}
+
 thread_local! {
     // Candidate scans must not allocate the code cache on a cold worker.
-    static ENABLED: bool = match std::env::var_os("PHERA_JIT") {
-        Some(value) => value != "0",
-        None => ON_BY_DEFAULT.load(Ordering::Relaxed),
-    };
+    static ENABLED: bool = asked_for().unwrap_or_else(|| ON_BY_DEFAULT.load(Ordering::Relaxed));
     static CACHE: RefCell<Option<Cache>> = RefCell::new(Cache::for_worker());
 }
 
@@ -1571,6 +1715,26 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
         |_, _| None,
     )?;
     result.filter(|exit| exit.append.is_none())
+}
+
+/// Native code crosses into Rust for each element of a `foreach`, and Tier 2
+/// keeps the cursor and the body together. For a long array Tier 2 is faster,
+/// unless the body has enough instructions: measured, 4, and 6 with a key.
+fn tier_two_walks(request: &Request<'_>) -> bool {
+    let Some(snapshot) = request.snapshot.as_ref().filter(|s| s.tier_two) else {
+        return false;
+    };
+    let body = &request.code[request.ip + 1..];
+    let length = body
+        .iter()
+        .take(6)
+        .position(|op| matches!(op, I::Jump { target } if target.index() == request.ip));
+    let keyed = matches!(request.code[request.ip], I::IterNextKeyed { .. });
+    match length {
+        Some(1) => snapshot.array.len() >= WORTH_ENTERING,
+        Some(length) => (keyed || length < 4) && snapshot.array.len() >= 4 * WORTH_ENTERING,
+        None => false,
+    }
 }
 
 /// The extra guards belong to the VM that owns class and scope information.
@@ -1589,7 +1753,7 @@ pub fn run_guarded<'a>(
 ) -> Option<&'a mut Exit> {
     #[cfg(not(target_os = "linux"))]
     let _ = forward;
-    if request.budget > u32::MAX as usize {
+    if request.budget > u32::MAX as usize || tier_two_walks(&request) {
         return None;
     }
     let exit = result.insert(Exit::default());
@@ -1623,8 +1787,9 @@ pub fn run_guarded<'a>(
     Some(exit)
 }
 
+/// Whether this worker compiles while it runs.
 #[inline]
-fn runtime_enabled() -> bool {
+pub fn runtime_enabled() -> bool {
     ENABLED.try_with(|enabled| *enabled).unwrap_or(false)
 }
 
@@ -1665,8 +1830,9 @@ fn complex_dimension(f: &Function, op: I) -> bool {
     })
 }
 
-/// A packaged entry has already been compiled. Runtime-only candidates
-/// must justify entering the cold chain on every call, even before tier-up.
+/// Whether native code can start with the function: with a loop, and what
+/// comes before it. Looked up once, when the function is loaded, so that
+/// the others pay nothing for it when they are called.
 pub fn entry_candidate(f: &Function) -> bool {
     #[cfg(target_os = "linux")]
     if aot::has_entry(&f.instructions) {
@@ -1675,9 +1841,51 @@ pub fn entry_candidate(f: &Function) -> bool {
     runtime_enabled() && runtime_candidate(f)
 }
 
+/// Whether native code can take over a loop somewhere in the function, once
+/// that has run for a while.
+pub fn loop_candidate(f: &Function) -> bool {
+    let code = &f.instructions;
+    #[cfg(target_os = "linux")]
+    if aot::has_loop(code) {
+        return true;
+    }
+    runtime_enabled() && code.len() <= MAX_FUNCTION && loop_starts(code).next().is_some()
+}
+
+/// Whether a loop starts at `ip`, where a region can go round it.
+pub fn starts_loop(code: &Code, ip: usize) -> bool {
+    loop_starts(code).any(|start| start == ip)
+}
+
+/// Where the jumps back go, of the kinds that a region can contain.
+fn loop_starts(code: &Code) -> impl Iterator<Item = usize> {
+    code.iter().enumerate().filter_map(|(ip, op)| {
+        match *op {
+            I::Jump { target }
+            | I::JumpIf { target, .. }
+            | I::JumpIfNot { target, .. }
+            | I::JumpIfNull { target, .. }
+            | I::JumpIfNotNull { target, .. }
+            | I::BinaryBranch { target, .. }
+            | I::BinaryBranchIf { target, .. }
+            | I::BinaryIntBranch { target, .. }
+            | I::BinaryIntBranchIf { target, .. }
+            | I::InstanceOfBranch { target, .. }
+            | I::InstanceOfBranchIf { target, .. }
+            | I::IncLocalJump { target, .. } => Some(target.index()),
+            _ => None,
+        }
+        .filter(|&start| start <= ip)
+    })
+}
+
 fn runtime_candidate(f: &Function) -> bool {
     let code = &f.instructions;
-    if code.len() < 2 || code.len() > MAX_FUNCTION || constructor(f) {
+    if code.len() < 2
+        || code.len() > MAX_FUNCTION
+        || constructor(f)
+        || loop_starts(code).next().is_none()
+    {
         return false;
     }
     // The VM's method table is not available during the worker scan.
@@ -1714,7 +1922,10 @@ fn runtime_candidate(f: &Function) -> bool {
     };
     // A branch directly back to the VM saves no register writes. Default
     // loads alone also cost less than preparing a native window.
-    if !plan.worth_compiling(false) || (plan.layout.writes == 0 && plan.layout.effect.is_none()) {
+    if !plan.loops
+        || !plan.worth_compiling(false)
+        || (plan.layout.writes == 0 && plan.layout.effect.is_none())
+    {
         return false;
     }
     // A standalone property fetch or an early branch over a VM call is

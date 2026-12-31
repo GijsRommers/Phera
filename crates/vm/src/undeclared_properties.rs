@@ -143,7 +143,7 @@ pub(crate) fn fill_undeclared(
     let site = PropSite::undeclared(class, scope_bits, accesses);
     cell.set(site);
     code.cache(function)
-        .note_classes(classes, crate::unit_caches::classes_of(object, scope));
+        .note_receiver(classes, crate::unit_caches::classes_of(object, scope));
     Some(site)
 }
 

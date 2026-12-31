@@ -137,9 +137,43 @@ pub(crate) struct UnitCache {
     /// first needed, never copied before. `None` in the snapshot's own
     /// cache and in a cache that was never forked.
     base: Option<Rc<UnitCache>>,
-    /// Whether a cell may name a class that this request, a fork, declared
-    /// itself (see [`UnitCache::note_classes`]).
-    pub(crate) names_own_class: Cell<bool>,
+    /// What the cells this request filled say of it alone.
+    pub(crate) marks: Marks,
+}
+
+/// Which of a file's cells the end of a request, a fork, must empty.
+///
+/// The cells of a method or property site compare the receiver's class before
+/// anything else, so that they stay right for as long as that class is itself:
+///
+/// ```php
+/// $post->save();   // Post, found at this address: save() is function 4120
+/// new Post;        // Post is entry 91, declared in this request
+/// ```
+///
+/// The second says something of the request, which the next one cannot know
+/// before it has declared the class.
+#[derive(Default)]
+pub(crate) struct Marks(Cell<u8>);
+
+impl Marks {
+    /// A name resolved to a class that the request declared.
+    const NAMES_OWN: u8 = 1;
+    /// A receiver's class, or its caller's scope, is one that the request
+    /// declared and that stays with its file.
+    const RECEIVES_OWN: u8 = 1 << 1;
+    /// The same of a class that ends with the request.
+    const RECEIVES_ENDING: u8 = 1 << 2;
+    /// A property site holds the place of a static property.
+    const HAS_STATICS: u8 = 1 << 3;
+
+    fn add(&self, marks: u8) {
+        self.0.set(self.0.get() | marks);
+    }
+
+    fn has(&self, marks: u8) -> bool {
+        self.0.get() & marks != 0
+    }
 }
 
 /// Successful links are stable for the lifetime of the request's bindings:
@@ -150,6 +184,27 @@ pub(crate) struct UnitCache {
 #[derive(Default)]
 pub(crate) struct ClassLinks(OnceCell<Box<[Cell<ClassIndex>]>>);
 
+/// The classes that a request declared for itself alone, as site cells know
+/// them (see [`UnitCache::note_receiver`]). Few requests have any.
+pub(crate) struct Ending {
+    addresses: Vec<usize>,
+    numbers: Vec<u32>,
+}
+
+impl Ending {
+    pub(crate) fn of(classes: &ClassTable, declared: usize) -> Self {
+        let (addresses, numbers) = classes
+            .ending_with_request(declared)
+            .map(|class| (Rc::as_ptr(class) as usize, class.index.number()))
+            .unzip();
+        Self { addresses, numbers }
+    }
+
+    fn has(&self, number: u32) -> bool {
+        self.numbers.contains(&number)
+    }
+}
+
 impl ClassLinks {
     #[inline]
     pub(crate) fn resolve(
@@ -157,7 +212,7 @@ impl ClassLinks {
         offset: usize,
         keys: &[phera_bytecode::NameKey],
         classes: &ClassTable,
-        names_own_class: &Cell<bool>,
+        marks: &Marks,
     ) -> Option<ClassIndex> {
         if let Some(cells) = self.0.get() {
             let index = cells[offset].get();
@@ -165,7 +220,7 @@ impl ClassLinks {
                 return Some(index);
             }
         }
-        self.link(offset, keys, classes, names_own_class)
+        self.link(offset, keys, classes, marks)
     }
 
     #[cold]
@@ -175,7 +230,7 @@ impl ClassLinks {
         offset: usize,
         keys: &[phera_bytecode::NameKey],
         classes: &ClassTable,
-        names_own_class: &Cell<bool>,
+        marks: &Marks,
     ) -> Option<ClassIndex> {
         let key = keys[offset];
         if key.is_relative() {
@@ -189,7 +244,7 @@ impl ClassLinks {
         });
         cells[offset].set(index);
         if classes.is_own(index) {
-            names_own_class.set(true);
+            marks.add(Marks::NAMES_OWN);
         }
         Some(index)
     }
@@ -536,6 +591,11 @@ impl PropSite {
     /// `static::$name`. A closure can be bound to any class, so the rest of
     /// the site says nothing: each read asks the called class.
     pub(crate) const CLOSURE_STATIC: usize = 5;
+
+    /// Whether a site with this `class` holds the place of a static property.
+    fn is_static(class: usize) -> bool {
+        matches!(class, Self::STATIC | Self::LATE_STATIC)
+    }
 
     /// Whether this is the site of an undeclared property that each of
     /// `accesses` can reach directly, for an object of the class at `class`
@@ -1399,17 +1459,40 @@ pub(crate) fn classes_of(
 }
 
 impl UnitCache {
-    /// Must be called with the classes of every cell that is filled: one
-    /// the request declared itself means nothing, or another class, in the
-    /// next request, which then must not find the cell.
+    /// Must be called with the classes of every cell that resolved a name:
+    /// one the request declared itself means nothing, or another class, in
+    /// the next request, which then must not find the cell.
     pub(crate) fn note_classes(
         &self,
         classes: &ClassTable,
         named: impl IntoIterator<Item = ClassIndex>,
     ) {
         if named.into_iter().any(|class| classes.is_own(class)) {
-            self.names_own_class.set(true);
+            self.marks.add(Marks::NAMES_OWN);
         }
+    }
+
+    /// Must be called with the receiver's class and the caller's scope of
+    /// every method or property site that is filled (see [`Marks`]).
+    pub(crate) fn note_receiver(
+        &self,
+        classes: &ClassTable,
+        named: impl IntoIterator<Item = ClassIndex>,
+    ) {
+        for class in named {
+            if classes.is_own(class) {
+                self.marks.add(match classes.lasts(class) {
+                    true => Marks::RECEIVES_OWN,
+                    false => Marks::RECEIVES_ENDING,
+                });
+            }
+        }
+    }
+
+    /// Must be called when a property site keeps the place of a static
+    /// property, which is the request's.
+    pub(crate) fn note_static_site(&self) {
+        self.marks.add(Marks::HAS_STATICS);
     }
 
     /// The file's named-call cells: this request's, or until it changes
@@ -1676,7 +1759,7 @@ impl UnitCache {
                 .map(|symbol| phera_value::Value::interned(symbol.written.as_bytes()))
                 .collect(),
             base: None,
-            names_own_class: Cell::new(false),
+            marks: Marks::default(),
         }
     }
 }
@@ -1723,17 +1806,76 @@ pub(crate) fn insert_literal(
 /// without making them, which is a snapshot's decision: see
 /// [`UnitCache`]'s `base`.
 impl UnitCache {
-    /// Empties every cell, for a next request in which some of them would
-    /// not be true (see `CodeTable::rollback_to_snapshot`).
-    pub(crate) fn reset_mutable_cells(&mut self) {
-        self.names_own_class.set(false);
+    /// Empties the cells of a file that the snapshot loaded, as far as they
+    /// would not be true in the next request. `names_changed`: a function or
+    /// another name for a class may be in any cell.
+    pub(crate) fn end_request(&mut self, names_changed: bool, ending: &Ending) {
+        let mut kept = Marks::RECEIVES_OWN | Marks::HAS_STATICS;
+        if names_changed || self.marks.has(Marks::NAMES_OWN) {
+            self.reset_names();
+            kept = Marks::RECEIVES_OWN;
+        }
+        self.drop_ending(ending);
+        self.marks.0.set(self.marks.0.get() & kept);
+    }
+
+    /// The same for a file that the request loaded, which the next one may
+    /// load again: only what receivers were found to be stays.
+    pub(crate) fn set_aside(&mut self, ending: &Ending) {
+        self.reset_names();
+        self.drop_ending(ending);
+        self.marks = Marks::default();
+    }
+
+    /// Empties the cells that name a class of a file which the table no
+    /// longer holds: its number and its address may be given to another.
+    pub(crate) fn drop_receivers(&mut self) {
+        if self.marks.has(Marks::RECEIVES_OWN) {
+            self.records.take();
+            self.alternate_records.take();
+            self.prop_sites.take();
+            self.marks.0.set(self.marks.0.get() & Marks::NAMES_OWN);
+        }
+    }
+
+    /// Empties the site cells made for a class that ends with the request.
+    fn drop_ending(&mut self, ending: &Ending) {
+        if !self.marks.has(Marks::RECEIVES_ENDING) {
+            return;
+        }
+        for records in [&self.records, &self.alternate_records] {
+            for cell in records.get().into_iter().flatten() {
+                let record = cell.get();
+                if ending.addresses.contains(&record.class)
+                    || record.scope.is_some_and(|scope| ending.has(scope.number()))
+                {
+                    cell.set(SiteRecord::EMPTY);
+                }
+            }
+        }
+        for cell in self.prop_sites.get().into_iter().flatten() {
+            if ending.addresses.contains(&cell.class.get())
+                || ending.has(cell.scope_flags.get() & PropSite::SCOPE_MASK)
+            {
+                cell.set(PropSite::EMPTY);
+            }
+        }
+    }
+
+    /// Empties the cells that hold what a name, a constant or a variable is
+    /// in this request.
+    fn reset_names(&mut self) {
         let symbols = self.symbols.get_mut();
         if !symbols.is_empty() {
             symbols.clear();
         }
-        self.records.take();
-        self.alternate_records.take();
-        self.prop_sites.take();
+        if self.marks.has(Marks::HAS_STATICS) {
+            for cell in self.prop_sites.get().into_iter().flatten() {
+                if PropSite::is_static(cell.class.get()) {
+                    cell.set(PropSite::EMPTY);
+                }
+            }
+        }
         self.named_calls.take();
         self.static_sites.take();
         self.resolved_type_classes.take();
@@ -1780,7 +1922,7 @@ impl UnitCache {
             static_sites: OnceCell::new(),
             static_index: self.static_index.clone(),
             base: None,
-            names_own_class: Cell::new(false),
+            marks: Marks::default(),
         }
     }
 

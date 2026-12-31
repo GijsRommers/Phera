@@ -934,6 +934,15 @@ impl ClassTable {
             .collect()
     }
 
+    /// The classes that this request, a fork whose snapshot had declared the
+    /// first `inherited`, declared for itself alone: see [`Self::lasts`].
+    pub(crate) fn ending_with_request(&self, inherited: usize) -> impl Iterator<Item = &Rc<Class>> {
+        self.declared[inherited.min(self.declared.len())..]
+            .iter()
+            .filter(|position| !self.worker.has_entry(**position))
+            .filter_map(|position| self.local.get(*position as usize)?.as_ref())
+    }
+
     fn declared_beyond(&self, inherited: &[u64], class: ClassIndex) -> bool {
         class
             .0

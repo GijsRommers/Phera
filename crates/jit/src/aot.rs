@@ -77,6 +77,13 @@ pub(super) fn has_entry(code: &Code) -> bool {
     })
 }
 
+/// Whether the package has code for a loop of this function.
+pub(super) fn has_loop(code: &Code) -> bool {
+    CURRENT.get().and_then(Weak::upgrade).is_some_and(|p| {
+        super::loop_starts(code).any(|start| p.entries.contains_key(&key(code, start)))
+    })
+}
+
 pub(super) fn run(
     exit: &mut Exit,
     req: &Request<'_>,
@@ -299,6 +306,7 @@ fn plan<'a>(
             ops: &f.instructions[ip..ip + 1],
             skipped: 0,
             input_mask: 0,
+            loops: false,
             layout: Layout {
                 writes: super::bit(phera_bytecode::Reg(dst))
                     .ok_or((ip, "literal register limit"))?,
@@ -584,7 +592,11 @@ fn compile(
                 &leaves[id],
                 method.as_ref(),
                 rewritten.as_ref(),
-            ) {
+            )
+            .and_then(|p| match p.loops {
+                true => Ok(p),
+                false => Err((ip, "no loop to repay the way in and out")),
+            }) {
                 Ok(p) => p,
                 Err((pc, reason)) => {
                     if explain {

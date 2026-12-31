@@ -85,34 +85,38 @@ pub(crate) enum FastState {
     /// it does not take, and may well have to every time
     /// (see `CodeTable::rest_from_fast`).
     Resting,
+    /// From inside a loop, also when the VM comes back to the function there:
+    /// native code, which runs only its loops, did so for long the last time.
+    Looping,
     /// Nowhere: Tier 2 cannot run it.
     Disabled,
 }
 
 impl FastCandidate {
     /// Computed once per worker and unit revision, including native leaves.
-    pub(crate) fn classify(body: &phera_bytecode::Function, local: Option<u32>) -> Self {
+    /// The second answer says whether native code can start with the function.
+    pub(crate) fn classify(body: &phera_bytecode::Function, local: Option<u32>) -> (Self, bool) {
         let candidate = crate::fast_tier::lower::classify_fast_candidate(body, local);
         #[cfg(all(
             feature = "runtime-jit",
             target_pointer_width = "64",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if (candidate == Self::None || candidate == Self::Late && body.iterators > 0)
-            // Native entry leaves PHP return, throw and finally dispatch
-            // in the VM. Tier 2 keeps its own handler exclusion.
-            && (body.handlers.is_empty() || body.name != "{main}")
+        // Native entry leaves PHP return, throw and finally dispatch
+        // in the VM. Tier 2 keeps its own handler exclusion.
+        if (body.handlers.is_empty() || body.name != "{main}")
             && !body.is_generator
             && !body.returns_reference
-            && phera_jit::entry_candidate(body)
         {
-            return if candidate == Self::Late {
-                Self::NativeLoop
-            } else {
-                Self::Native
+            let starts = phera_jit::entry_candidate(body);
+            let kind = match candidate {
+                Self::None if starts || phera_jit::loop_candidate(body) => Self::Native,
+                Self::Late if starts && body.iterators > 0 => Self::NativeLoop,
+                other => other,
             };
+            return (kind, starts && kind != Self::Late);
         }
-        candidate
+        (candidate, false)
     }
 
     #[inline(always)]
@@ -136,6 +140,23 @@ impl FastCandidate {
             6 => Self::NativeLoop,
             _ => Self::None,
         }
+    }
+
+    /// Whether native code runs such a function and Tier 2 does not.
+    #[inline(always)]
+    pub(crate) fn only_native(self) -> bool {
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        return self == Self::Native;
+        #[cfg(not(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        false
     }
 
     /// Where Tier 2 may take such a function over at first.
@@ -317,6 +338,54 @@ impl FunctionFacts {
     pub(crate) const CALL_BODY_SEEN: u8 = 1 << 5;
     pub(crate) const CALL_SHORT_BODY: u8 = 1 << 6;
 
+    /// Native code can start with the function: with a loop, and what comes
+    /// before it. No other function looks for native code when it is called.
+    pub(crate) const STARTS_NATIVE: u8 = 1 << 7;
+
+    /// See [`Self::STARTS_NATIVE`].
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn starts_native(&self) -> bool {
+        self.call_flags.get() & Self::STARTS_NATIVE != 0
+    }
+
+    /// Records what [`crate::worker_code::FastCandidates`] found.
+    pub(crate) fn set_candidate(&mut self, (kind, native): (FastCandidate, bool)) {
+        self.fast_candidate = kind;
+        if native {
+            *self.call_flags.get_mut() |= Self::STARTS_NATIVE;
+        }
+        self.reset_state();
+    }
+
+    /// Where Tier 2 or native code may take the function over at first.
+    pub(crate) fn reset_state(&self) {
+        self.fast_state.set(match self.only_loops_native() {
+            true => FastState::Resting,
+            false => self.fast_candidate.first_state(),
+        });
+    }
+
+    /// Only native code runs the function, and only from inside a loop.
+    pub(crate) fn only_loops_native(&self) -> bool {
+        self.fast_candidate.only_native() && self.call_flags.get() & Self::STARTS_NATIVE == 0
+    }
+
+    /// Whether Tier 2 or native code looks at `ip` when the VM comes back to
+    /// the function there.
+    #[inline(always)]
+    pub(crate) fn resumes_fast(&self, ip: usize) -> bool {
+        self.fast_candidate > FastCandidate::Late
+            && match self.fast_state.get() {
+                FastState::Active => true,
+                FastState::Looping => ip != 0,
+                FastState::Resting | FastState::Disabled => false,
+            }
+    }
+
     /// Whether the function's file declares `strict_types=1`.
     #[inline(always)]
     pub(crate) fn strict_types(&self) -> bool {
@@ -368,6 +437,46 @@ impl FunctionFacts {
     pub(crate) fn set_class(&mut self, class: ClassIndex) {
         debug_assert!(class.is_valid());
         self.class = class;
+    }
+
+    /// Makes the record of a function that an earlier request loaded what it
+    /// was before that request ran it: a function of file `unit`, of no class
+    /// until its class is declared.
+    ///
+    /// It names every field, so that a new one has to be sorted in here: what
+    /// a request can change is written again, and the rest stays.
+    pub(crate) fn renew(&mut self, unit: UnitIndex) {
+        let Self {
+            unit: file,
+            class,
+            fast_candidate: _,
+            // Written again below.
+            fast_state: _,
+            bound_groups,
+            // Only facts about the code are added while requests run
+            // (`CALL_BODY_SEEN`, `CALL_SHORT_BODY`). They stay true, and
+            // `STARTS_NATIVE` never changes.
+            call_flags: _,
+            instructions: _,
+            local: _,
+            unit_first: _,
+            registers: _,
+            parameters: _,
+            required: _,
+            typed: _,
+            special: _,
+            first_site: _,
+            first_path: _,
+            return_mask: _,
+            shape: _,
+            leaf: _,
+        } = self;
+        *file = unit;
+        *class = ClassIndex::INVALID;
+        debug_assert_eq!(bound_groups.get(), 0, "only a snapshot fills it");
+        // Also a function that Tier 2 gave up on, or left to rest, gets its
+        // chance again, as when each request made its own record.
+        self.reset_state();
     }
 
     /// Whether every declared parameter takes a copy of its argument (none
@@ -661,5 +770,91 @@ impl FunctionFacts {
             by_reference: signature.by_reference,
         };
         (hot, cold)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Every field of a record, by name. `CALL_BODY_SEEN` and
+    /// `CALL_SHORT_BODY` are left out: they may outlive a request.
+    fn fields(facts: &FunctionFacts) -> Vec<(&'static str, String)> {
+        macro_rules! list {
+            ($($name:ident),*) => {{
+                let FunctionFacts { instructions, call_flags, $($name),* } = facts;
+                let kept = FunctionFacts::CALL_BODY_SEEN | FunctionFacts::CALL_SHORT_BODY;
+                vec![
+                    ("instructions", format!("{:p}", instructions.as_ref())),
+                    ("call_flags", format!("{:?}", call_flags.get() & !kept)),
+                    $((stringify!($name), format!("{:?}", $name))),*
+                ]
+            }};
+        }
+        list!(
+            unit,
+            local,
+            unit_first,
+            registers,
+            parameters,
+            required,
+            typed,
+            special,
+            first_site,
+            first_path,
+            return_mask,
+            shape,
+            bound_groups,
+            fast_candidate,
+            fast_state,
+            leaf,
+            class
+        )
+    }
+
+    /// `renew` gives a file's next request the record that loading the file
+    /// for the first time gives, whatever the last request did.
+    #[test]
+    fn a_renewed_record_is_like_a_new_one() {
+        let php = r#"<?php
+            class Post {
+                public $title = 'a';
+                function title() { return $this->title; }
+                function sum(int $n, &$out, ...$more): int {
+                    for ($i = 0; $i < $n; $i++) $out += $i;
+                    return $out;
+                }
+            }
+            function first($a, $b = 1) { return $a; }
+            function smaller($a, $b) { return $a['n'] <=> $b['n']; }
+            foreach ([1, 2] as $n) { strlen($n); }
+        "#;
+        let unit = Arc::new(phera_compiler::compile(php, "post.php").unwrap());
+        let mut code = crate::code_table::CodeTable::default();
+        let first = code.load(&unit);
+        let mut states = Vec::new();
+        for number in 0..=unit.functions.len() as u32 {
+            let new = code.facts(FunctionIndex(first.0 + number)).clone();
+            for state in [
+                FastState::Active,
+                FastState::Resting,
+                FastState::Disabled,
+                new.fast_state.get(),
+            ] {
+                let mut used = new.clone();
+                used.unit = UnitIndex(new.unit.0 + 3);
+                used.set_class(ClassIndex::from_number(5));
+                used.fast_state.set(state);
+                let seen = FunctionFacts::CALL_BODY_SEEN | FunctionFacts::CALL_SHORT_BODY;
+                used.call_flags.set(used.call_flags.get() | seen);
+                assert_ne!(fields(&used), fields(&new));
+                used.renew(new.unit);
+                assert_eq!(fields(&used), fields(&new));
+            }
+            states.push(new.fast_state.get());
+        }
+        states.dedup();
+        assert!(states.len() > 1, "all functions start alike: {states:?}");
     }
 }

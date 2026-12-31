@@ -373,7 +373,7 @@ impl Machine<'_> {
             return false;
         }
         cell.set(PropSite::magic(address, scope_bits, hook, function));
-        self.code.cache(position.frame.function).note_classes(
+        self.code.cache(position.frame.function).note_receiver(
             self.classes,
             crate::unit_caches::classes_of(&object, caller),
         );

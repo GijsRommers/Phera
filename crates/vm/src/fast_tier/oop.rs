@@ -350,7 +350,7 @@ fn fill_prop_site_fast(
     };
     site_cell.set(site);
     oop.cache
-        .note_classes(classes, std::iter::once(class.index).chain(scope));
+        .note_receiver(classes, std::iter::once(class.index).chain(scope));
     Some(site)
 }
 
@@ -1132,7 +1132,7 @@ pub(crate) fn resolve_method_site_fast(
         return SiteOutcome::Vm;
     };
     code.cache(function)
-        .note_classes(classes, std::iter::once(class.index).chain(scope_index));
+        .note_receiver(classes, std::iter::once(class.index).chain(scope_index));
     let key = code.unit_name_key(function, site.method);
     let table = classes.method_table(class);
     let scope = scope_index.map(|idx| classes.class(idx));

@@ -1381,7 +1381,7 @@ impl Machine<'_> {
                 scope,
                 outcome,
             });
-            cache.note_classes(self.classes, std::iter::once(class.index).chain(scope));
+            cache.note_receiver(self.classes, std::iter::once(class.index).chain(scope));
         }
         self.site_outcome::<GUARDED>(
             position,

@@ -63,6 +63,8 @@ pub(crate) struct LoadedUnit {
     class_keys: Arc<[NameKey]>,
     /// What running the file's top-level code does.
     top_level: TopLevel,
+    /// Whether the worker gives the file the same numbers in every request.
+    numbered: bool,
 }
 
 /// What the top-level code of a file does when it runs, once the functions
@@ -111,6 +113,14 @@ impl TopLevel {
     }
 }
 
+/// How many files the table keeps for requests that may load them again.
+const MAX_FILES_ASIDE: usize = 4096;
+
+/// Set in [`CodeTable::slots`] for a file that the running request has not
+/// loaded: an earlier one did, and its entry waits in `units`. No request
+/// comes near this many files.
+const ASIDE: u32 = 1 << 31;
+
 /// How many written site cells a request remembers. A property read that
 /// keeps changing between two classes writes its cell each time, so a long
 /// loop reaches this, and then the request's end discards every cell.
@@ -118,6 +128,8 @@ const MAX_WRITTEN_SITES: usize = 1 << 16;
 
 /// The code of one request: every loaded file and every function in them.
 pub(crate) struct CodeTable {
+    /// The files of this request, and in a fork those that earlier requests
+    /// loaded and this one has not (yet): see [`CodeTable::set_files_aside`].
     units: Vec<LoadedUnit>,
     /// The facts of every function by its number, which the worker gives
     /// (see `crate::worker_code`). It covers every number up to the highest
@@ -138,9 +150,14 @@ pub(crate) struct CodeTable {
     /// forked from, which it keeps alive.
     leases: Vec<std::rc::Rc<crate::worker_code::Leases>>,
     /// Where each loaded file is, by its process number
-    /// (`UnitMetadata::id`): its position in `units` plus one, 0 if this
-    /// request has not loaded it.
+    /// (`UnitMetadata::id`): its position in `units` plus one, with [`ASIDE`]
+    /// if only an earlier request loaded it, 0 if none has.
     slots: Vec<u32>,
+    /// How many files of `units` have [`ASIDE`] set.
+    aside: usize,
+    /// Whether the request loaded another compile of a file in `units` that
+    /// an earlier one left there: the file was edited.
+    replaced_file: bool,
     /// Forked tables can be recycled. Only the original table may fold
     /// request bindings into facts inherited by every subsequent fork.
     forked: bool,
@@ -180,7 +197,10 @@ pub(crate) struct CodeTable {
     /// looked at yet, `1` nothing, `2` `strlen`, `3 + n` the pure built-in
     /// `n`.
     native_answers: std::cell::RefCell<Vec<u8>>,
-    /// By function, its rests from Tier 2 (see [`Self::rest_from_fast`]).
+    /// By function, its rests from Tier 2 (see [`Self::rest_from_fast`]) and
+    /// from native code. They stay from one request to the next, which would
+    /// find out the same again. They decide only when something is tried, so
+    /// a number that another function has by then does no harm.
     fast_rests: std::cell::RefCell<Vec<Rest>>,
     /// Optional process-shared native AOT registry keyed by unit source hash.
     native_registry: Option<Arc<crate::native_aot::NativeAotRegistry>>,
@@ -217,7 +237,10 @@ impl Default for CodeTable {
 
 impl CodeTable {
     pub(crate) fn loaded_units(&self) -> impl Iterator<Item = &CompiledUnit> {
-        self.units.iter().map(|loaded| loaded.unit.as_ref())
+        self.units
+            .iter()
+            .filter(|loaded| !self.is_aside(loaded))
+            .map(|loaded| loaded.unit.as_ref())
     }
 
     /// A request's table, numbered by its worker.
@@ -229,6 +252,8 @@ impl CodeTable {
             worker: worker.clone(),
             leases: vec![crate::worker_code::Leases::new(worker)],
             slots: Vec::new(),
+            aside: 0,
+            replaced_file: false,
             forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
             written_sites: std::cell::RefCell::new(Vec::new()),
@@ -844,6 +869,7 @@ impl CodeTable {
 
     /// Rolls back request-local units, function facts, leases, and dirty caches
     /// to the originating snapshot's boundary so the table can be recycled.
+    /// Answers whether a file was edited since another request loaded it.
     pub(crate) fn rollback_to_snapshot(
         &mut self,
         units_len: usize,
@@ -851,8 +877,8 @@ impl CodeTable {
         trait_names: &std::rc::Rc<Vec<(u32, std::rc::Rc<str>)>>,
         (user_functions, new_functions): (usize, bool),
         classes: &crate::classes::ClassTable,
-        new_aliases: bool,
-    ) {
+        (declared_classes, new_aliases): (usize, bool),
+    ) -> bool {
         if self.records_hot() {
             self.collect_hot();
         }
@@ -863,22 +889,13 @@ impl CodeTable {
             classes,
             new_aliases,
         );
+        let replaced_file = self.replaced_file;
+        let ending = crate::unit_caches::Ending::of(classes, declared_classes);
         if self.units.len() > units_len {
-            for loaded in self.units.drain(units_len..) {
-                if let Some(metadata) = &loaded.unit.metadata {
-                    let id = metadata.id as usize;
-                    if let Some(slot) = self.slots.get_mut(id) {
-                        *slot = 0;
-                    }
-                }
-            }
+            self.set_files_aside(units_len, functions_len, &ending);
             if let Some(own) = self.leases.last_mut() {
                 *own = crate::worker_code::Leases::new(&self.worker);
             }
-        }
-        if self.functions.len() > functions_len {
-            self.functions.truncate(functions_len);
-            self.cold.truncate(functions_len);
         }
         if self.has_compiled_bodies && self.compiled_bodies.len() > functions_len {
             self.compiled_bodies.truncate(functions_len);
@@ -900,11 +917,104 @@ impl CodeTable {
         // A function or another name for a class may be in any cell; a new
         // class is only in the files marked with it.
         let all = new_functions || new_aliases || discarded;
-        for loaded in &mut self.units {
-            if all || loaded.cache.names_own_class.get() {
-                loaded.cache.reset_mutable_cells();
+        for loaded in &mut self.units[..units_len] {
+            loaded.cache.end_request(all, &ending);
+        }
+        replaced_file
+    }
+
+    /// Keeps the files that the finished request loaded, which the next one
+    /// probably loads as well, with what their method and property sites
+    /// found:
+    ///
+    /// ```php
+    /// require 'Post.php';   // not loaded in the next request until it does this
+    /// $post->save();        // the site then still knows Post and its save()
+    /// ```
+    ///
+    /// The records of their functions stay as well, for [`CodeTable::load`]
+    /// to renew: nothing reads them until then.
+    ///
+    /// Such a cell names classes by address and number, which stay theirs
+    /// while something holds the compiled files that declare them. The table
+    /// does: all those files are here, so the cells go when any of the files
+    /// does.
+    fn set_files_aside(
+        &mut self,
+        units_len: usize,
+        functions_len: usize,
+        ending: &crate::unit_caches::Ending,
+    ) {
+        let full = self.units.len() - units_len > MAX_FILES_ASIDE;
+        if full || std::mem::take(&mut self.replaced_file) {
+            self.forget_files_aside(units_len, functions_len);
+            return;
+        }
+        let mut index = units_len;
+        while let Some(loaded) = self.units.get_mut(index) {
+            let slot = loaded
+                .unit
+                .metadata
+                .as_ref()
+                .filter(|_| loaded.numbered)
+                .and_then(|metadata| self.slots.get_mut(metadata.id as usize));
+            match slot {
+                Some(slot) => {
+                    if *slot & ASIDE == 0 {
+                        loaded.cache.set_aside(ending);
+                    }
+                    *slot = (index as u32 + 1) | ASIDE;
+                    index += 1;
+                }
+                // Code of an `eval()`: its numbers were this request's.
+                None => {
+                    self.units.swap_remove(index);
+                }
             }
         }
+        self.aside = self.units.len() - units_len;
+    }
+
+    /// Drops the files that earlier requests loaded, beyond the snapshot's
+    /// `units_len`, with every cell that names a class of theirs, and the
+    /// functions beyond its `functions_len`.
+    pub(crate) fn forget_files_aside(&mut self, units_len: usize, functions_len: usize) {
+        self.aside = 0;
+        self.functions.truncate(functions_len);
+        self.cold.truncate(functions_len);
+        for loaded in self.units.drain(units_len..) {
+            if let Some(metadata) = &loaded.unit.metadata
+                && let Some(slot) = self.slots.get_mut(metadata.id as usize)
+            {
+                *slot = 0;
+            }
+        }
+        for loaded in &mut self.units {
+            loaded.cache.drop_receivers();
+        }
+    }
+
+    /// Whether only an earlier request loaded the file.
+    fn is_aside(&self, loaded: &LoadedUnit) -> bool {
+        loaded
+            .unit
+            .metadata
+            .as_ref()
+            .and_then(|metadata| self.slots.get(metadata.id as usize))
+            .is_some_and(|slot| slot & ASIDE != 0)
+    }
+
+    /// The position of a file that an earlier request left in `units`, which
+    /// is this request's from now on.
+    fn take_from_aside(&mut self, unit: &Arc<CompiledUnit>) -> Option<UnitIndex> {
+        let slot = self.slots.get_mut(unit.metadata.as_ref()?.id as usize)?;
+        let index = (*slot & !ASIDE).checked_sub(1)?;
+        if *slot & ASIDE == 0 || !Arc::ptr_eq(&self.units.get(index as usize)?.unit, unit) {
+            return None;
+        }
+        *slot = index + 1;
+        self.aside -= 1;
+        Some(UnitIndex(index))
     }
 
     /// Drops the Tier-2 code that is not right for another request, one that
@@ -936,7 +1046,7 @@ impl CodeTable {
                 // By the time a loop has run for a while, its calls have
                 // found their functions again.
                 let facts = &functions[index];
-                facts.fast_state.set(facts.fast_candidate.first_state());
+                facts.reset_state();
             }
             stays
         });
@@ -952,6 +1062,8 @@ impl CodeTable {
             worker: self.worker.clone(),
             leases: Vec::new(),
             slots: Vec::new(),
+            aside: 0,
+            replaced_file: false,
             forked: false,
             sites: std::cell::RefCell::new(Vec::new()),
             written_sites: std::cell::RefCell::new(Vec::new()),
@@ -985,17 +1097,18 @@ impl CodeTable {
         {
             return loaded.first;
         }
-        let index = self.next_unit_index();
-        if let Some(metadata) = &unit.metadata {
-            let id = metadata.id as usize;
-            if self.slots.len() <= id {
-                self.slots.resize(id + 1, 0);
-            }
-            self.slots[id] = index.0 + 1;
-        }
-        let parts = self.worker.load(unit, self.own_leases());
+        let known = self.take_from_aside(unit);
+        let index = known.unwrap_or_else(|| self.next_unit_index());
+        let (parts, numbered) = self.worker.load(unit, self.own_leases());
         let first = parts.first;
         let start = first.index();
+        // A compiled body can have changed the records of an earlier request.
+        if known.is_some() && self.native_registry.is_none() {
+            for facts in &mut self.functions[start..start + parts.facts.len()] {
+                facts.renew(index);
+            }
+            return first;
+        }
         // Units usually arrive in numbering order. Only gaps need dummy
         // facts. Clone into the final slots, keeping mutable cells local.
         self.cover(start);
@@ -1012,20 +1125,42 @@ impl CodeTable {
             self.functions.push(facts);
             self.cold.push(cold);
         }
+        if known.is_none() {
+            self.add_unit(unit, &parts, numbered);
+        }
+        if self.native_registry.is_some() {
+            self.bind_unit_compiled_bodies(unit, first);
+        }
+        first
+    }
+
+    /// The entry of a file that no request of this table loaded before.
+    fn add_unit(&mut self, unit: &Arc<CompiledUnit>, parts: &LoadParts, numbered: bool) {
+        // The code of an `eval()` has no metadata and is never set aside.
+        if let Some(metadata) = &unit.metadata {
+            if self.aside > 0 {
+                let edited = |old: &LoadedUnit| old.unit.file == unit.file && self.is_aside(old);
+                self.replaced_file |= self.units.iter().any(edited);
+            }
+            // A copy of a numbered file: its classes do not last either.
+            self.replaced_file |= !numbered;
+            let id = metadata.id as usize;
+            if self.slots.len() <= id {
+                self.slots.resize(id + 1, 0);
+            }
+            self.slots[id] = self.next_unit_index().0 + 1;
+        }
         self.units.push(LoadedUnit {
             unit: unit.clone(),
             cache: parts.cache.without_cells(),
-            first,
+            first: parts.first,
             name_keys: parts.name_keys.clone(),
             prop_keys: parts.prop_keys.clone(),
             symbol_keys: parts.symbol_keys.clone(),
             class_keys: parts.class_keys.clone(),
             top_level: parts.top_level,
+            numbered,
         });
-        if self.native_registry.is_some() {
-            self.bind_unit_compiled_bodies(unit, first);
-        }
-        first
     }
 
     /// The key of symbol `symbol` of the file `function` belongs to.
@@ -1051,7 +1186,7 @@ impl CodeTable {
             symbol.index(),
             &loaded.symbol_keys,
             classes,
-            &loaded.cache.names_own_class,
+            &loaded.cache.marks,
         )
     }
 
@@ -1079,7 +1214,7 @@ impl CodeTable {
             name.index(),
             &loaded.name_keys,
             classes,
-            &loaded.cache.names_own_class,
+            &loaded.cache.marks,
         )
     }
 
@@ -1129,6 +1264,9 @@ impl CodeTable {
         match &unit.metadata {
             Some(metadata) => {
                 let slot = *self.slots.get(metadata.id as usize)?;
+                if slot & ASIDE != 0 {
+                    return None;
+                }
                 let loaded = self.units.get(slot.checked_sub(1)? as usize)?;
                 Arc::ptr_eq(&loaded.unit, unit).then_some(loaded)
             }
@@ -1536,6 +1674,17 @@ impl CodeTable {
         }
     }
 
+    /// Tier 2 stopped in a loop of `function` for native code to go on with
+    /// it, which it did if `accepted`.
+    pub(crate) fn handed_over(&self, function: FunctionIndex, accepted: bool) {
+        if let Some(crate::fast_tier::FastEntry::Compiled(fast)) =
+            self.fast_tier.borrow().get(function.index())
+            && let Some(hand_over) = &fast.hand_over
+        {
+            hand_over.done(accepted);
+        }
+    }
+
     /// Lazily compile a newly reached Tier-2 callee (e.g. a cross-unit method
     /// or constructor) without requiring it to contain its own hot loop.
     #[cold]
@@ -1697,10 +1846,8 @@ impl CodeTable {
         let mut rests = self.fast_rests.borrow_mut();
         let length = (Rest::of(&mut rests, function).length * 2).clamp(64, 4096);
         for resting in [function, entry] {
-            *Rest::of(&mut rests, resting) = Rest {
-                length,
-                left: length,
-            };
+            let rest = Rest::of(&mut rests, resting);
+            (rest.length, rest.left) = (length, length);
             self.facts(resting).fast_state.set(FastState::Resting);
         }
     }
@@ -1712,14 +1859,44 @@ impl CodeTable {
         let mut rests = self.fast_rests.borrow_mut();
         let rest = Rest::of(&mut rests, function);
         if late && rest.length == 0 {
-            *rest = Rest {
-                length: 32,
-                left: Self::LATE_AFTER,
-            };
+            (rest.length, rest.left) = (32, Self::LATE_AFTER);
         }
         let left = &mut rest.left;
         *left = left.saturating_sub(u16::try_from(rounds).unwrap_or(u16::MAX));
         *left > 0
+    }
+}
+
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+impl CodeTable {
+    /// Whether `function` stays out of native code this time, because its
+    /// loops were too short to pay for the way in and out. It is asked when
+    /// the function is called, and apart from that inside a loop that has been
+    /// `looping` for a while.
+    pub(crate) fn rests_from_native(&self, function: FunctionIndex, looping: bool) -> bool {
+        let mut rests = self.fast_rests.borrow_mut();
+        let left = &mut Rest::of(&mut rests, function).native[usize::from(looping)].1;
+        let rests = *left > 0;
+        *left = left.saturating_sub(1);
+        rests
+    }
+
+    /// Native code ran for `function`. After a short time the function is left
+    /// out, twice as long as the time before. A loop that is running already
+    /// comes by only every 64 rounds or more, so that one waits less often.
+    pub(crate) fn native_ran(&self, function: FunctionIndex, looping: bool, long_enough: bool) {
+        let mut rests = self.fast_rests.borrow_mut();
+        let rest = &mut Rest::of(&mut rests, function).native[usize::from(looping)];
+        let most = if looping { 32 } else { 1024 };
+        let length = match long_enough {
+            true => 0,
+            false => (rest.0 * 2).clamp(8, most),
+        };
+        *rest = (length, length);
     }
 }
 
@@ -1731,6 +1908,14 @@ struct Rest {
     length: u16,
     /// What is left of it.
     left: u16,
+    /// The same for native code, in times that it could have been entered: by
+    /// a call, and from inside a loop.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    native: [(u16, u16); 2],
 }
 
 impl Rest {
@@ -1896,8 +2081,7 @@ impl LoadParts {
             .enumerate()
         {
             if !candidates.is_none() {
-                facts.fast_candidate = candidates.get(offset);
-                facts.fast_state.set(facts.fast_candidate.first_state());
+                facts.set_candidate(candidates.get(offset));
             }
             facts.first_site = first_site;
             first_site += body.method_sites.len() as u32;
@@ -1936,6 +2120,7 @@ impl crate::snapshot::ForkCopy for CodeTable {
                     symbol_keys: loaded.symbol_keys.clone(),
                     class_keys: loaded.class_keys.clone(),
                     top_level: loaded.top_level,
+                    numbered: loaded.numbered,
                 })
                 .collect(),
             functions: self.functions.clone(),
@@ -1949,6 +2134,8 @@ impl crate::snapshot::ForkCopy for CodeTable {
                 .chain([crate::worker_code::Leases::new(&self.worker)])
                 .collect(),
             slots: self.slots.clone(),
+            aside: 0,
+            replaced_file: false,
             forked: true,
             sites: std::cell::RefCell::new(Vec::new()),
             written_sites: std::cell::RefCell::new(Vec::new()),
@@ -2016,6 +2203,82 @@ mod tests {
         code.load(&unit);
         drop(unit);
         assert!(weak.upgrade().is_some());
+    }
+
+    /// Each short run in native code keeps the function out for longer. A long
+    /// one lets it in again at once.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn short_native_loops_rest() {
+        let code = CodeTable::default();
+        let function = super::FunctionIndex(3);
+        for (looping, most) in [(false, 1024), (true, 32)] {
+            let chances_lost = || {
+                (0..5000)
+                    .take_while(|_| code.rests_from_native(function, looping))
+                    .count()
+            };
+            assert_eq!(chances_lost(), 0);
+            for expected in [8, 16, 32, 64, 128, 256, 512, 1024, 2048] {
+                code.native_ran(function, looping, false);
+                assert_eq!(chances_lost(), expected.min(most));
+            }
+            code.native_ran(function, looping, true);
+            assert_eq!(chances_lost(), 0);
+            code.native_ran(function, looping, false);
+            assert_eq!(chances_lost(), 8);
+        }
+    }
+
+    /// A function kept from an earlier request starts as one just loaded,
+    /// whatever that request made of it.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn renewed_functions_look_for_native_code_like_new_ones() {
+        use crate::function_facts::FastState;
+        // Tier 2 does not run functions with a `try`, so only native code runs
+        // `rows`, and only from inside its loop. Tier 2 runs `sum`.
+        let php = r#"<?php
+            function rows(array $rows): void {
+                try {
+                    foreach ($rows as $row) { echo $row, "\n"; }
+                } finally {
+                    echo 'end';
+                }
+            }
+            function sum($n) { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $i; } return $s; }
+        "#;
+        let unit = Arc::new(phera_compiler::compile(php, "renew.php").unwrap());
+        let mut code = CodeTable::default();
+        let first = code.load(&unit).index();
+        let mut only_loops = 0;
+        for facts in &mut code.functions[first..first + 1 + unit.functions.len()] {
+            only_loops += usize::from(facts.only_loops_native());
+            let (state, starts) = (facts.fast_state.get(), facts.starts_native());
+            for left in [
+                FastState::Active,
+                FastState::Resting,
+                FastState::Looping,
+                FastState::Disabled,
+            ] {
+                facts.fast_state.set(left);
+                facts.renew(facts.unit);
+                assert_eq!(
+                    (facts.fast_state.get(), facts.starts_native()),
+                    (state, starts)
+                );
+            }
+        }
+        let expected = usize::from(phera_jit::runtime_enabled());
+        assert_eq!(only_loops, expected, "only `rows`, and only with the JIT");
     }
 
     #[tokio::test]

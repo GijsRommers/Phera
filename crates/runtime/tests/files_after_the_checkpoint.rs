@@ -1,0 +1,408 @@
+//! A worker keeps what the call and property sites of a file found for the
+//! next request that loads the file. No request may notice: each scenario
+//! answers what PHP answers, in every order of requests.
+#![cfg(unix)]
+use phera_runtime::{HttpRequest, Runtime, WebWorker};
+use std::path::Path;
+
+/// A site whose requests share a checkpoint: `boot.php` runs before it, and
+/// `rest` after it, with the request's number in `$n`.
+fn site(boot: &str, rest: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |name: &str, code: &str| {
+        std::fs::write(root.join(name), format!("<?php {code}")).unwrap();
+    };
+    write(
+        "index.php",
+        &format!("require __DIR__.'/boot.php'; $n = (int) ($_GET['q'] ?? getenv('Q')); {rest}"),
+    );
+    let mut bootstrap = String::new();
+    for part in 0..7 {
+        write(
+            &format!("part{part}.php"),
+            &format!("class Part{part} {{}}"),
+        );
+        bootstrap.push_str(&format!("require __DIR__.'/part{part}.php'; "));
+    }
+    write("boot.php", &format!("{bootstrap}{boot}"));
+    for (name, code) in files {
+        write(name, code);
+    }
+    dir
+}
+
+async fn answer(worker: &WebWorker, root: &Path, n: u32) -> String {
+    let response = worker
+        .handle_request(
+            &root.join("index.php"),
+            root,
+            HttpRequest {
+                method: "GET".into(),
+                target: format!("/?q={n}"),
+                path: "/".into(),
+                query: format!("q={n}"),
+                protocol: "HTTP/1.1".into(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                remote_addr: "203.0.113.9:51000".parse().unwrap(),
+                local_addr: "127.0.0.1:8080".parse().unwrap(),
+                https: false,
+            },
+        )
+        .await;
+    String::from_utf8(response.body).unwrap()
+}
+
+/// What PHP prints for request `n`, when `PHERA_PHP` names one.
+fn php(root: &Path, n: u32) -> Option<String> {
+    let output = std::process::Command::new(std::env::var_os("PHERA_PHP")?)
+        .args([
+            "-n",
+            "-d",
+            "display_errors=1",
+            "-d",
+            "html_errors=0",
+            "index.php",
+        ])
+        .env("Q", n.to_string())
+        .current_dir(root)
+        .output()
+        .unwrap();
+    Some(String::from_utf8(output.stdout).unwrap())
+}
+
+/// Requests in an order that lets each of them follow each other one.
+const ORDER: [u32; 14] = [1, 1, 2, 2, 1, 3, 1, 2, 3, 3, 2, 1, 1, 2];
+
+/// Runs the requests one after the other, then together.
+async fn check(dir: &tempfile::TempDir, expected: [&str; 3]) {
+    let root = dir.path();
+    let expected = |n: u32| expected[n as usize - 1];
+    for n in 1..=3 {
+        if let Some(php) = php(root, n) {
+            assert_eq!(php, expected(n), "PHP, request {n}");
+        }
+    }
+    let worker = Runtime::new().web_worker(0);
+    for n in ORDER {
+        assert_eq!(answer(&worker, root, n).await, expected(n), "request {n}");
+    }
+    assert!(
+        worker.fork_snapshot(&root.join("index.php")).is_some(),
+        "the requests share a checkpoint"
+    );
+    let answers =
+        futures_util::future::join_all(ORDER.map(async |n| (n, answer(&worker, root, n).await)));
+    for (n, got) in answers.await {
+        assert_eq!(got, expected(n), "request {n} among others");
+    }
+}
+
+#[tokio::test]
+async fn two_files_that_declare_one_name_keep_their_own_answers() {
+    let dir = site(
+        "function early($t) { return $t->value.$t->name().$t->text; }",
+        "require __DIR__.'/late.php';
+         require __DIR__.($n === 1 ? '/one.php' : ($n === 2 ? '/two.php' : '/three.php'));
+         $t = new Thing;
+         for ($i = 0; $i < 3; $i++) echo early($t), late($t), ' ';
+         echo $t instanceof Named ? 'named' : 'plain';",
+        &[
+            (
+                "late.php",
+                "interface Named {}
+                function late(Thing $t) { $t->value++; return $t->value.$t->name().$t->text; }",
+            ),
+            (
+                "one.php",
+                "class Thing implements Named { public $value = 1; public $text = 'a';
+                function name() { return 'one'; } }",
+            ),
+            (
+                "two.php",
+                "class Thing { public $text = 'b'; public $value = 20;
+                function name() { return $this->text; } }",
+            ),
+            (
+                "three.php",
+                "class Thing { public $text = 'c'; private $values = ['value' => 300];
+                function __get($name) { return $this->values[$name]; }
+                function __set($name, $value) { $this->values[$name] = $value; }
+                function __call($name, $arguments) { return \"<$name>\"; } }",
+            ),
+        ],
+    );
+    check(
+        &dir,
+        [
+            "1onea2onea 2onea3onea 3onea4onea named",
+            "20bb21bb 21bb22bb 22bb23bb plain",
+            "300<name>c301<name>c 301<name>c302<name>c 302<name>c303<name>c plain",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn classes_of_one_request_leave_nothing_behind() {
+    let dir = site(
+        "function early($o) { return $o->v.$o->get(); }",
+        "require __DIR__.'/late.php';
+         if ($n === 1) eval('class E { public $v = 1; public $w = 2; function get() { return $this->w; } }');
+         if ($n === 2) eval('class E { public $w = 3; public $v = 4; function get() { return \"two\"; } }');
+         if ($n === 3) eval('class E { public $u; public $w = 5; private $v = 6;
+             function get() { return peek($this, fn($o) => $o->v); } function __get($name) { return \"hidden\"; } }');
+         echo early(new E), late(new E), ' ';
+         $o = $n === 1
+             ? new class { public $v = 7; function get() { return 'x'; } }
+             : new class { public $w = 8; public $v = 9; function get() { return $this->w; } };
+         echo early($o), late($o), ' ', early(boxed($n)), late(boxed($n));",
+        &[(
+            "late.php",
+            "function late($o) { $s = ''; for ($i = 0; $i < 3; $i++) $s .= $o->v.$o->get(); return $s; }
+             function peek($o, $f) { return $f->call($o, $o); }
+             function boxed($n) {
+                 return $n === 2
+                     ? new class($n) { function __construct(public $v) {} function get() { return 'P'; } }
+                     : new class($n) { public $a = 1; public $v; function __construct($v) { $this->v = $v * 2; }
+                           function get() { return $this->a; } };
+             }",
+        )],
+    );
+    check(
+        &dir,
+        [
+            "12121212 7x7x7x7x 21212121",
+            "4two4two4two4two 98989898 2P2P2P2P",
+            "hidden6hidden6hidden6hidden6 98989898 61616161",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn statics_and_constants_start_fresh() {
+    let dir = site(
+        "class Counter { static $n = 0; static function up() { return ++static::$n; } }",
+        "define('LEVEL', $n * 10);
+         $files = $n === 2 ? ['b', 'a'] : ['a', 'b'];
+         foreach ($files as $file) require __DIR__.\"/$file.php\";
+         for ($i = 0; $i < 3; $i++) echo A::next(), B::next(), tick(), level(), Suit::first()->name, ' ';
+         echo A::$list['k'] ?? '-', B::$list['k'] ?? '-', Counter::up();
+         A::$list['k'] = $n;",
+        &[
+            ("a.php", "class A { static $x = 5; static $list = []; const STEP = LEVEL;
+                static function next() { self::$x += self::STEP; return static::$x; } }
+                function tick() { static $t = 0; static $made = new ArrayObject; $made[] = 1; return ++$t + count($made); }"),
+            ("b.php", "class B extends Counter { static $pad = 'p'; static $x = 'q'; static $list = [];
+                static function next() { return self::up().self::$x.static::$pad; } }
+                enum Suit { case Hearts; const TOP = self::Hearts;
+                    static function first() { return self::TOP; } }
+                function level() { return LEVEL; }"),
+        ],
+    );
+    check(
+        &dir,
+        [
+            "151qp210Hearts 252qp410Hearts 353qp610Hearts --4",
+            "251qp220Hearts 452qp420Hearts 653qp620Hearts --4",
+            "351qp230Hearts 652qp430Hearts 953qp630Hearts --4",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_name_means_what_this_request_declared() {
+    let dir = site(
+        "require __DIR__.'/early.php';",
+        "require __DIR__.'/late.php';
+         if ($n === 2) require __DIR__.'/functions.php';
+         if ($n === 3) class_alias('Real', 'Other');
+         for ($i = 0; $i < 2; $i++) {
+             echo App\\early('abc'), App\\late('abc'), ' ';
+             echo App\\kind(new Real), class_exists('Other', false) ? 'y' : 'n', ' ';
+         }
+         if ($n !== 1 && !class_exists('Other', false)) require __DIR__.'/other.php';
+         echo App\\kind(new Real);
+         if ($n > 1) echo App\\make();",
+        &[
+            (
+                "early.php",
+                "namespace App; function early($s) { return strlen($s); }",
+            ),
+            (
+                "late.php",
+                "namespace App; function late($s) { return strlen($s); }
+                function kind($o) { return ($o instanceof \\Other ? 'other' : 'real').$o->tag(); }
+                function make() { $o = new \\Other; return get_class($o).$o->tag(); }",
+            ),
+            (
+                "functions.php",
+                "namespace App; function strlen($s) { return 'mine'; }",
+            ),
+            (
+                "other.php",
+                "class Other { function tag() { return '?'; } }",
+            ),
+            ("real.php", ""),
+        ],
+    );
+    std::fs::write(
+        dir.path().join("part0.php"),
+        "<?php class Real { function tag() { return '!'; } }",
+    )
+    .unwrap();
+    check(
+        &dir,
+        [
+            "33 real!n 33 real!n real!",
+            "minemine real!n minemine real!n real!Other?",
+            "33 other!y 33 other!y other!Real!",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_that_ends_early_leaves_only_finished_answers() {
+    let dir = site(
+        "",
+        "require __DIR__.'/late.php';
+         $a = new Node('a', $n); $b = new Node('b', $n);
+         echo $a->go(3), $b->go(3), ' ';
+         unset($a);
+         echo 'end ';",
+        &[(
+            "late.php",
+            "class Node {
+                private $child;
+                function __construct(public string $name, private int $n) {}
+                function go(int $depth) {
+                    if ($depth === 0) return $this->leave();
+                    $this->child ??= new Node($this->name.$depth, $this->n);
+                    return $this->child->go($depth - 1);
+                }
+                private function leave() {
+                    if ($this->n === 2) { echo 'exit '; exit; }
+                    if ($this->n === 3) { try { throw new Exception($this->name); } finally { echo 'thrown '; } }
+                    return $this->name;
+                }
+                function __destruct() { echo '~', $this->name, ' '; }
+             }
+             set_exception_handler(function ($e) { echo 'caught ', $e->getMessage(), ' '; });",
+        )],
+    );
+    check(
+        &dir,
+        [
+            "a321b321 ~a ~a3 ~a32 ~a321 end ~b ~b3 ~b32 ~b321 ",
+            "exit ~b ~a ~a3 ~a32 ~a321 ",
+            "thrown caught a321 ~b ~a ~a3 ~a32 ~a321 ",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_class_that_warns_when_it_is_declared_warns_every_time() {
+    let dir = site(
+        "set_error_handler(function ($code, $text) { echo 'D'; return true; });",
+        "require __DIR__.'/late.php';
+         if ($n === 2) { require __DIR__.'/base2.php'; } else { require __DIR__.'/base.php'; }
+         require __DIR__.'/child.php';
+         $c = new Child; $c['k'] = $n;
+         for ($i = 0; $i < 2; $i++) echo use_it($c), ' ';",
+        &[
+            ("late.php", "trait Tells { public $told = 't'; function tell() { return $this->told; } }
+                function use_it($c) { return $c['k'].$c->own().$c->tell().$c->extra; }"),
+            ("base.php", "class Base implements ArrayAccess { use Tells; private $d = []; public $extra = 'one';
+                function offsetGet($k) { return $this->d[$k]; } function offsetSet($k, $v) { $this->d[$k] = $v; }
+                function offsetExists($k) { return true; } function offsetUnset($k) {} }"),
+            ("base2.php", "class Base implements ArrayAccess { public $extra = 'two'; use Tells; private $d = [];
+                function offsetGet($k) { return -$this->d[$k]; } function offsetSet($k, $v) { $this->d[$k] = $v; }
+                function offsetExists($k) { return true; } function offsetUnset($k) {}
+                function tell() { return 'T'; } }"),
+            ("child.php", "class Child extends Base { function own() { return parent::tell().$this->extra; } }"),
+        ],
+    );
+    check(
+        &dir,
+        [
+            "DDDD1tonetone 1tonetone ",
+            "DDDD-2TtwoTtwo -2TtwoTtwo ",
+            "DDDD3tonetone 3tonetone ",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn one_class_below_different_parents_is_a_class_of_its_own() {
+    let dir = site(
+        "",
+        "require __DIR__.\"/base$n.php\"; require __DIR__.'/late.php';
+         $a = new Leaf; $b = new Other;
+         for ($i = 0; $i < 3; $i++) echo $a->all(), ' ', $b->read(), ' ';",
+        &[
+            ("base1.php", "class Base { public $x = '1'; function id() { return 'A'; } }"),
+            ("base2.php", "class Base { public $p = 0; public $x = '2'; public $q = 0;
+                function id() { return 'B'.++$this->q; } }"),
+            ("base3.php", "class Base { private $v = ['x' => '3']; function __get($n) { return $this->v[$n]; }
+                static function id() { return 'C'.static::class; } }"),
+            ("late.php", "abstract class Mid extends Base { public $m = 'm';
+                    function read() { return $this->m.$this->x.$this->own().parent::id(); }
+                    private function own() { return 'o'; }
+                    function add() { $this->m .= '+'; return fn() => $this->m; } }
+                class Leaf extends Mid { public $l = 'l';
+                    function all() { return $this->l.$this->read().($this->add())(); } }
+                class Other extends Mid { public $o = 5; private function own() { return 'never'; } }"),
+        ],
+    );
+    check(
+        &dir,
+        [
+            "lm1oAm+ m1oA lm+1oAm++ m1oA lm++1oAm+++ m1oA ",
+            "lm2oB1m+ m2oB1 lm+2oB2m++ m2oB2 lm++2oB3m+++ m2oB3 ",
+            "lm3oCLeafm+ m3oCOther lm+3oCLeafm++ m3oCOther lm++3oCLeafm+++ m3oCOther ",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_edited_file_takes_its_old_answers_with_it() {
+    let dir = site(
+        "function early($o) { return $o->b.$o->get(); }",
+        "require __DIR__.'/late.php'; require __DIR__.'/model.php';
+         echo early(new Model), late(new Model);",
+        &[
+            ("late.php", "function late($o) { return $o->b.$o->get(); }"),
+            ("model.php", ""),
+        ],
+    );
+    let root = dir.path();
+    let worker = Runtime::new()
+        .with_startup_ini(vec![("opcache.revalidate_freq".into(), "0".into())])
+        .web_worker(0);
+    for version in 0..6 {
+        // Another place for `$b`, and other functions before `get()`.
+        let padding: String = (0..version)
+            .map(|i| format!("public $p{i} = 'p'; function f{i}() {{ return 'f'; }} "))
+            .collect();
+        std::fs::write(
+            root.join("model.php"),
+            format!("<?php class Model {{ {padding} public $b = {version}; function get() {{ return 'g{version}'; }} }}"),
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let expected = format!("{version}g{version}").repeat(2);
+            assert_eq!(answer(&worker, root, 1).await, expected);
+        }
+        let together = futures_util::future::join_all((0..4).map(|_| answer(&worker, root, 1)));
+        for got in together.await {
+            assert_eq!(got, format!("{version}g{version}").repeat(2));
+        }
+    }
+}

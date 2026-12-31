@@ -2346,9 +2346,30 @@ fn lower_body(
             static_calls: static_calls.into_boxed_slice(),
             method_calls: method_calls.into_boxed_slice(),
             bound_names,
+            hand_over: has_native_loop(code.function(self_idx))
+                .then(crate::fast_tier::HandOver::default),
         },
         direct_callees,
     ))
+}
+
+/// Whether native code may go on with a loop of `function`.
+fn has_native_loop(function: &Function) -> bool {
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    return phera_jit::loop_candidate(function);
+    #[cfg(not(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = function;
+        false
+    }
 }
 
 /// Whether `inst` passes an argument, of those in a [`NamedCall`].

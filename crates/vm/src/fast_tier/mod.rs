@@ -22,7 +22,7 @@ pub(crate) mod scalar_loop;
 pub(crate) mod stack;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use phera_bytecode::TypeMask;
 
@@ -382,6 +382,43 @@ pub(crate) struct FastFunction {
     pub(crate) method_calls: Box<[MethodCall]>,
     /// For how long it is right about the functions it calls by name.
     pub(crate) bound_names: named_calls::BoundNames,
+    /// For a function with a loop that native code may run.
+    pub(crate) hand_over: Option<HandOver>,
+}
+
+/// When Tier 2 stops after the first rounds of a loop to let native code go
+/// on with it. Each time that native code does not, that is left out for
+/// longer: for the next 8 times, then 16, up to 1024. The first time does not
+/// count, because the runtime compiler waits for a second visit.
+/// It stays with the code, which requests share: the next request would find
+/// out the same again, and it decides only when to stop, never what runs.
+#[derive(Default)]
+pub(crate) struct HandOver {
+    length: AtomicU16,
+    left: AtomicU16,
+}
+
+impl HandOver {
+    /// Whether to stop this time.
+    pub(crate) fn due(&self) -> bool {
+        let left = self.left.load(Ordering::Relaxed);
+        self.left.store(left.saturating_sub(1), Ordering::Relaxed);
+        left == 0
+    }
+
+    /// Whether native code went on with the loop.
+    pub(crate) fn done(&self, accepted: bool) {
+        let (length, left) = match self.length.load(Ordering::Relaxed) {
+            _ if accepted => (0, 0),
+            0 => (1, 0),
+            length => {
+                let next = (length * 2).clamp(8, 1024);
+                (next, next)
+            }
+        };
+        self.length.store(length, Ordering::Relaxed);
+        self.left.store(left, Ordering::Relaxed);
+    }
 }
 
 impl FastFunction {
@@ -509,4 +546,22 @@ pub(crate) enum FastExit {
         /// and immediately resume Tier 2 without bouncing through Tier 1.
         compile_callee: Option<FunctionIndex>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    /// The first refusal is free. After that native code is asked less and
+    /// less often, until it takes a loop again.
+    #[test]
+    fn refused_loops_are_offered_less_often() {
+        let hand_over = super::HandOver::default();
+        let skipped = || (0..5000).take_while(|_| !hand_over.due()).count();
+        assert_eq!(skipped(), 0);
+        for expected in [0, 8, 16, 32, 64, 128, 256, 512, 1024, 1024] {
+            hand_over.done(false);
+            assert_eq!(skipped(), expected);
+        }
+        hand_over.done(true);
+        assert_eq!(skipped(), 0);
+    }
 }
