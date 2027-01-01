@@ -237,6 +237,21 @@ impl Machine<'_> {
         }
     }
 
+    /// The value in a place below a property that code may take a reference
+    /// to. `None` for one that is not there, which a reference makes.
+    pub(super) fn writable_place_value(&self, position: Position, path: &Path) -> Option<Value> {
+        let place = self.place(position, path)?;
+        let Root::Property(object, packed) = &place.root else {
+            return None;
+        };
+        object
+            .with_properties(|properties| {
+                properties.layout()?;
+                self.value_below(position, properties.slot(packed.slot())?, place.below)
+            })
+            .flatten()
+    }
+
     /// `MakeReference` of anything but a whole local variable.
     pub(super) fn make_place_reference(
         &mut self,

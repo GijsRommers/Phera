@@ -2344,6 +2344,7 @@ impl<'a> Machine<'a> {
             | Instruction::DynamicInstanceOfBranchIf { .. }
             | Instruction::CheckReturn { .. }
             | Instruction::ReturnChecked { .. }
+            | Instruction::ReturnReference { .. }
             | Instruction::MakeClosure { .. }
             | Instruction::BuiltinFrame { .. }
             | Instruction::Capture { .. }
