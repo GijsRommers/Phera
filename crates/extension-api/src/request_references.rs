@@ -32,6 +32,14 @@ impl RequestState {
             .entry(Shared::as_ptr(cell))
             .or_insert_with(|| Shared::downgrade(cell));
     }
+
+    /// Gives what [`RequestState::track_cycle_reference`] remembers to
+    /// `other`, which stands in for this state while a snapshot is made.
+    pub fn move_cycle_references(&mut self, other: &mut RequestState) {
+        if let Some(references) = self.take::<CycleReferences>() {
+            *other.slot_or_default() = references;
+        }
+    }
 }
 
 impl Drop for CycleReferences {

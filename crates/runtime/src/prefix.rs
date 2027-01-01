@@ -17,15 +17,143 @@ use std::{
     time::Instant,
 };
 
-#[derive(Default)]
-pub(crate) struct WorkerPrefix(RefCell<Option<Entry>>);
+/// How many scripts a worker remembers, with a checkpoint or without.
+const SCRIPTS: usize = 64;
 
-struct Entry {
-    script: PathBuf,
-    tried: Option<u32>,
+/// How many of them keep a checkpoint, which holds a copy of everything the
+/// script has made up to there.
+const CHECKPOINTS: usize = 8;
+
+/// A checkpoint that served this many requests was worth observing one.
+const WORTHWHILE: u32 = 32;
+
+/// After so many lost checkpoints the pauses begin. The first ones can be a
+/// cache that fills or files that are replaced.
+const LOST_WITHOUT_PAUSE: u32 = 3;
+
+/// How often the pause doubles: to 1023 requests.
+const DOUBLINGS: u32 = 10;
+
+/// The checkpoints of a worker's scripts, and what it knows about scripts
+/// without one.
+///
+/// Observing a request makes it many times slower, so each script is observed
+/// once for a version of it, and a second time when the first found a better
+/// place for the copy. A checkpoint can be lost: a file that the script asks
+/// for comes and goes, or other scripts need the room. Then the script is
+/// observed again, after a pause that doubles when it happens again and again.
+#[derive(Default)]
+pub(crate) struct WorkerPrefix(RefCell<Scripts>);
+
+#[derive(Default)]
+struct Scripts {
+    /// In no order. The least recently used one makes room for another.
+    list: Vec<Script>,
+    /// Counts the requests, to tell which script was used last.
+    clock: u64,
+    /// One bit per revision of a file (`UnitMetadata::id`): those that were
+    /// observed. It outlives the entry in `list`, so that scripts in turn
+    /// that are too many for the list are not observed at every request.
+    observed: Vec<u64>,
+    observations: usize,
+}
+
+struct Script {
+    path: PathBuf,
+    /// Its revision (`UnitMetadata::id`), 0 before the first request.
+    version: u32,
+    used: u64,
+    /// After how many requests the script is observed. `None`: this version
+    /// was, and is not again.
+    observe_after: Option<u32>,
+    /// The checkpoints lost since one that was worthwhile.
+    lost: u32,
+    /// The requests that started from the checkpoint.
+    served: u32,
     /// Where the second try takes the copy, see [`Vm::prefix_lost`].
     copy_at: Option<PrefixPlace>,
-    ready: Option<Ready>,
+    ready: Option<Box<Ready>>,
+}
+
+impl Scripts {
+    fn get(&mut self, path: &Path) -> Option<&mut Script> {
+        // As bytes: comparing paths takes them apart.
+        self.list
+            .iter_mut()
+            .find(|script| script.path.as_os_str() == path.as_os_str())
+    }
+
+    /// The entry of `path`, which is used now.
+    fn enter(&mut self, path: &Path) -> Option<&mut Script> {
+        self.clock += 1;
+        let used = self.clock;
+        if self.get(path).is_none() {
+            if self.list.len() == SCRIPTS
+                && let Some(oldest) = (0..SCRIPTS).min_by_key(|&index| self.list[index].used)
+            {
+                self.list.swap_remove(oldest);
+            }
+            self.list.push(Script {
+                path: path.to_owned(),
+                version: 0,
+                used,
+                observe_after: None,
+                lost: 0,
+                served: 0,
+                copy_at: None,
+                ready: None,
+            });
+        }
+        let script = self.get(path)?;
+        script.used = used;
+        Some(script)
+    }
+
+    /// Notes that `version` is observed. Whether it was before.
+    fn note_observed(&mut self, version: u32) -> bool {
+        let (word, bit) = (version as usize / 64, 1 << (version % 64));
+        if self.observed.len() <= word {
+            self.observed.resize(word + 1, 0);
+        }
+        let before = self.observed[word];
+        self.observed[word] = before | bit;
+        before & bit != 0
+    }
+
+    /// Takes the least recently used checkpoint when there are too many.
+    fn make_room(&mut self) {
+        let kept = self.list.iter_mut().filter(|script| script.ready.is_some());
+        let (count, oldest) = kept.fold((0, None::<&mut Script>), |(count, oldest), script| {
+            let older = match oldest {
+                Some(oldest) if oldest.used <= script.used => oldest,
+                _ => script,
+            };
+            (count + 1, Some(older))
+        });
+        if count > CHECKPOINTS
+            && let Some(script) = oldest
+        {
+            // It may have served many requests. But with more scripts in turn
+            // than there is room for, each takes the place of the next.
+            script.served = 0;
+            script.lost = script.lost.max(LOST_WITHOUT_PAUSE);
+            script.lose_checkpoint();
+        }
+    }
+}
+
+impl Script {
+    /// The checkpoint is no longer right, or gives way to another.
+    fn lose_checkpoint(&mut self) {
+        if self.served >= WORTHWHILE {
+            self.lost = 0;
+        }
+        self.lost = (self.lost + 1).min(LOST_WITHOUT_PAUSE + DOUBLINGS);
+        self.observe_after = Some((1 << self.lost.saturating_sub(LOST_WITHOUT_PAUSE)) - 1);
+        self.served = 0;
+        self.copy_at = None;
+        self.ready = None;
+    }
 }
 
 struct Ready {
@@ -40,10 +168,14 @@ struct Ready {
 
 impl WorkerPrefix {
     pub(crate) fn lookup(&self, script: &Path) -> Option<Rc<Snapshot>> {
-        let slot = self.0.borrow();
-        let entry = slot.as_ref().filter(|e| e.script == script)?;
-        let ready = entry.ready.as_ref()?;
+        let mut scripts = self.0.borrow_mut();
+        let ready = scripts.get(script)?.ready.as_ref()?;
         ready.valid().then(|| ready.snapshot.clone())
+    }
+
+    /// How many requests were observed.
+    pub(crate) fn observations(&self) -> usize {
+        self.0.borrow().observations
     }
 
     pub(crate) fn prepare(
@@ -51,61 +183,61 @@ impl WorkerPrefix {
         script: &Path,
         worker: &WebWorker,
     ) -> Option<(Arc<CompiledUnit>, Box<Vm>)> {
-        let mut slot = self.0.borrow_mut();
-        if slot.as_ref().is_none_or(|e| e.script != script) {
-            *slot = Some(Entry {
-                script: script.to_owned(),
-                tried: None,
-                copy_at: None,
-                ready: None,
-            });
-        }
-        let entry = slot.as_mut()?;
+        let mut scripts = self.0.borrow_mut();
+        let entry = scripts.enter(script)?;
         let ready = entry.ready.as_ref()?;
         if ready.valid()
             && let Some(unit) = ready.snapshot.prefix_entry()
             && let Some(vm) = ready.snapshot.fork_prefix()
         {
+            entry.served = entry.served.saturating_add(1);
             return Some((unit, vm));
         }
         // The request runs the files again. The code cache checks each by the
         // same settings, so an edit does not show earlier because something
         // else ended the checkpoint.
-        entry.ready = None;
-        entry.tried = None;
-        entry.copy_at = None;
+        entry.lose_checkpoint();
         worker.server_storage.borrow_mut().clear();
         None
     }
 
+    /// Whether this request of `script` is to be observed.
     pub(crate) fn begin(&self, script: &Path, unit: &CompiledUnit) -> bool {
-        let mut slot = self.0.borrow_mut();
-        let Some(entry) = slot.as_mut().filter(|e| e.script == script) else {
+        let Some(version) = unit.metadata.as_ref().map(|metadata| metadata.id) else {
             return false;
         };
-        let Some(metadata) = unit.metadata.as_ref() else {
+        let mut scripts = self.0.borrow_mut();
+        let observed = scripts.note_observed(version);
+        let Some(entry) = scripts.get(script) else {
             return false;
         };
-        entry.tried.replace(metadata.id) != Some(metadata.id)
+        if entry.version != version {
+            // Observed without an entry here: others took its place.
+            let forgotten = observed && entry.version == 0;
+            entry.version = version;
+            entry.lost = 0;
+            entry.copy_at = None;
+            entry.observe_after = (!forgotten).then_some(0);
+        }
+        let now = entry.observe_after == Some(0);
+        entry.observe_after = entry.observe_after.and_then(|after| after.checked_sub(1));
+        scripts.observations += usize::from(now);
+        now
     }
 
     pub(crate) fn copy_at(&self, script: &Path) -> Option<PrefixPlace> {
-        let slot = self.0.borrow();
-        slot.as_ref().filter(|e| e.script == script)?.copy_at
+        self.0.borrow_mut().get(script)?.copy_at
     }
 
     /// Lets the next request observe the script once more, to take the copy
     /// at `lost`. False when that was tried already.
     pub(crate) fn try_again(&self, script: &Path, lost: PrefixPlace, worker: &WebWorker) -> bool {
-        let mut slot = self.0.borrow_mut();
-        let Some(entry) = slot
-            .as_mut()
-            .filter(|e| e.script == script && e.copy_at.is_none())
-        else {
+        let mut scripts = self.0.borrow_mut();
+        let Some(entry) = scripts.get(script).filter(|e| e.copy_at.is_none()) else {
             return false;
         };
         entry.copy_at = Some(lost);
-        entry.tried = None;
+        entry.observe_after = Some(0);
         worker.server_storage.borrow_mut().clear();
         true
     }
@@ -117,8 +249,7 @@ impl WorkerPrefix {
         worker: &WebWorker,
         policy: IncludeCachePolicy,
     ) {
-        let mut slot = self.0.borrow_mut();
-        let entry = slot.as_mut().filter(|e| e.script == script);
+        let mut scripts = self.0.borrow_mut();
         let ready = Ready::new(snapshot, paths, &worker.code, policy);
         // An edited file: until the interval ends, the worker runs the code
         // from before the edit. A later request can keep a checkpoint.
@@ -132,11 +263,15 @@ impl WorkerPrefix {
         if ready.is_none() {
             worker.server_storage.borrow_mut().clear();
         }
-        if let Some(entry) = entry {
-            if edited {
-                entry.tried = None;
-            }
-            entry.ready = ready;
+        let Some(entry) = scripts.get(script) else {
+            return;
+        };
+        if edited {
+            entry.lose_checkpoint();
+        } else {
+            entry.served = 0;
+            entry.ready = ready.map(Box::new);
+            scripts.make_room();
         }
     }
 }

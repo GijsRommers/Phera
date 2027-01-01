@@ -73,6 +73,12 @@ struct Checkpoint {
     checks: usize,
 }
 
+/// After how many observed steps the worker's other requests get a turn. One
+/// takes about eight times as long as a round of a plain loop, which is what
+/// [`YIELD_AFTER_STEPS`] counts. They are counted over all calls: each
+/// callback of a built-in function runs in an interpreter loop of its own.
+const STEPS_PER_TURN: usize = YIELD_AFTER_STEPS / 8;
+
 const INPUTS: [&str; 6] = ["_SERVER", "_GET", "_POST", "_COOKIE", "_REQUEST", "_FILES"];
 
 impl Vm {
@@ -253,6 +259,7 @@ impl Vm {
                 probe.last_place = probe.steps;
             }
             probe.steps += 1;
+            let slice_ends = probe.steps.is_multiple_of(STEPS_PER_TURN);
             let scratch = self.input_scratch(instruction);
             self.snapshot.prefix = Some(probe);
             // Use the ordinary one-op handler. Even the debugger's fast
@@ -293,7 +300,7 @@ impl Vm {
                 self.cancel_prefix();
                 return Ok(BatchExit::Handlers);
             }
-            if *work >= YIELD_AFTER_STEPS {
+            if *work >= YIELD_AFTER_STEPS || slice_ends {
                 *work = 0;
                 self.check_execution_time()?;
                 return Ok(BatchExit::Yield);
@@ -435,6 +442,9 @@ impl Vm {
             !self.registers_hold(saved[0].as_ref()),
             "a register of the checkpoint holds $_SERVER"
         );
+        // The copy and each fork of it free their own arrays that hold
+        // themselves.
+        self.state.move_cycle_references(&mut probe.clean);
         std::mem::swap(&mut self.state, &mut probe.clean);
         self.classes.build_method_tables();
         // Snapshot bookkeeping belongs to the worker.
@@ -445,6 +455,7 @@ impl Vm {
             self.freeze_snapshot()
         };
         std::mem::swap(&mut self.state, &mut probe.clean);
+        probe.clean.move_cycle_references(&mut self.state);
         for (key, value) in INPUTS.into_iter().zip(saved) {
             if let Some(value) = value {
                 self.globals.insert(key, value);
