@@ -67,6 +67,20 @@ fn class_of(class: ClassOf<'_>) -> Option<&Class> {
     class.as_any().downcast_ref()
 }
 
+/// As in [`Host::is_plain`].
+fn is_plain(class: &Class) -> bool {
+    class.origin == ClassOrigin::User
+        && class.kind == ClassKind::Class
+        && !class.is_throwable
+        && !class.has_native_layout
+        && class.magic.is_none()
+        && class.hooks.is_none()
+        && class
+            .defaults
+            .iter()
+            .all(|property| property.hooks.is_none())
+}
+
 impl Host for LoopHost<'_, '_> {
     fn running(&self) -> (u32, &Function) {
         let function = self.position.frame.function;
@@ -146,18 +160,7 @@ impl Host for LoopHost<'_, '_> {
 
     fn made_by(&self, caller: Caller<'_>, ip: usize) -> Option<New<'_>> {
         let class = self.new_class(caller, ip)?;
-        if class.origin != ClassOrigin::User
-            || class.kind != ClassKind::Class
-            || class.is_abstract
-            || class.is_throwable
-            || class.has_native_layout
-            || class.magic.is_some()
-            || class.hooks.is_some()
-            || class
-                .defaults
-                .iter()
-                .any(|property| property.hooks.is_some())
-        {
+        if !is_plain(class) || class.is_abstract {
             return None;
         }
         let constructor = match &class.constructor {
@@ -181,6 +184,10 @@ impl Host for LoopHost<'_, '_> {
             properties: self.machine.classes.template(class)?,
             constructor,
         })
+    }
+
+    fn is_plain(&self, class: ClassOf<'_>) -> bool {
+        class_of(class).is_some_and(is_plain)
     }
 
     fn next_ids(&self, ids: &mut [u64]) -> bool {

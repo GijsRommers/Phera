@@ -196,6 +196,10 @@ pub trait Host {
     /// What the `new` at `ip` of `caller` makes. `None` if that does more than
     /// making the object and calling a constructor written in PHP.
     fn made_by(&self, caller: Caller<'_>, ip: usize) -> Option<New<'_>>;
+    /// Whether nothing of a class runs when its properties are used or its
+    /// objects come and go, also when a property has no value: it has no magic
+    /// methods, no hooks and nothing from a class that is not written in PHP.
+    fn is_plain(&self, class: ClassOf<'_>) -> bool;
     /// The ids that new objects would get, the last one first. False when
     /// ids are not given out in that order.
     fn next_ids(&self, ids: &mut [u64]) -> bool;
@@ -475,6 +479,7 @@ impl Loop {
         if !held
             || Shared::strong_count(object) != carried.registers.len()
             || !object.is_only_properties()
+            || !host.is_plain(&object.class)
             || !Rc::ptr_eq(
                 known.get_or_insert_with(|| object.class.clone()),
                 &object.class,

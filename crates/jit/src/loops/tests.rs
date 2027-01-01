@@ -51,6 +51,9 @@ impl Host for Vm {
     fn made_by(&self, _: Caller<'_>, _: usize) -> Option<New<'_>> {
         None
     }
+    fn is_plain(&self, _: ClassOf<'_>) -> bool {
+        false
+    }
     fn next_ids(&self, _: &mut [u64]) -> bool {
         false
     }

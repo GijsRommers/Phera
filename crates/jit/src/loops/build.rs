@@ -217,6 +217,7 @@ fn held_only_here(host: &dyn Host, registers: usize, writes: u128) -> Vec<Carry>
             .collect();
         if Shared::strong_count(object) != holders.len()
             || !object.is_only_properties()
+            || !host.is_plain(&object.class)
             || held.iter().any(|known| known.registers == holders)
         {
             continue;

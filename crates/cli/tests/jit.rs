@@ -248,6 +248,26 @@ fn php_sees_the_objects_of_native_loops_as_always() {
     );
 }
 
+/// A loop takes over an object of the VM that misses a property. A class that
+/// wants to hear about that keeps it in the VM.
+#[test]
+fn native_loops_take_over_only_plain_objects() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/objects-taken-over.php"
+        ),
+        &[
+            "nothing_Plain",
+            "own_write_Plain",
+            "own_write_Typed",
+            "writes_Nullable",
+            "writes_Plain",
+            "writes_Typed",
+        ],
+    );
+}
+
 /// An integer becomes a float with and without `strict_types`. Everything else
 /// that the two modes do differently is left to the VM.
 #[test]

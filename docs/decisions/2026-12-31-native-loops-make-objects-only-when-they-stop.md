@@ -17,9 +17,10 @@ one in the same variable goes, the variables of a function go in their order, an
 its `$this` after them.
 
 An object that lives from one round to the next is taken over when the loop is
-entered. Only registers may hold it, and it may be nothing but its declared
-properties. When the loop stops it gets its values back and stays the same
-object.
+entered. Only registers may hold it, it may be nothing but its declared
+properties, and its class must be one that `new` in native code could make: a
+class with `__set` hears about a property that was `unset()`. When the loop
+stops, the object gets its values back and stays the same one.
 
 What the body relies on is proved at every entry, as for calls: the class that
 `new` finds, its properties with their first values, and the code of the
