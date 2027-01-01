@@ -27,7 +27,7 @@ use phera_value::{LiveRound, LiveWalk, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::{Frame, IteratorState, Walked};
-use crate::fast::{ScalarStep, duplicate, scalar_step};
+use crate::fast::{ScalarStep, duplicate, scalar_step, store};
 use crate::fast_values::value_step_on_window;
 use crate::typed_references::{dissolve, is_sole, release_property_reference};
 
@@ -232,8 +232,10 @@ impl Machine<'_> {
         .then(|| cell.clone())
     }
 
-    /// `Assign`, or `AssignTake`, to a local that is a reference.
-    pub(super) fn assign_through_reference(
+    /// `Assign`, or `AssignTake`, to a local that is a reference, or of a
+    /// reference to one that is not: `$x = $this->byReference();` copies
+    /// what the reference holds.
+    pub(super) fn assign_through_reference<const GUARDED: bool>(
         &mut self,
         position: Position,
         local: Reg,
@@ -241,14 +243,22 @@ impl Machine<'_> {
         take: bool,
     ) -> Step {
         let from = position.frame.base() + source.index();
-        let value = match self.registers.stored_at(from) {
+        let (value, by_reference) = match self.registers.stored_at(from) {
             Some(Some(value)) => match value.try_deref() {
-                Ok(value) => duplicate(&value),
+                Ok(held) => (duplicate(&held), value.is_reference()),
                 Err(_) => return Step::Slow,
             },
             _ => return Step::Slow,
         };
-        let step = self.store_through_reference(position, local, value);
+        let step = if by_reference && self.reference_in(position, local).is_none() {
+            let slots = &mut self.registers.tail_mut(position.frame.base());
+            match store::<GUARDED, _>(slots, local, value) {
+                ScalarStep::Complete | ScalarStep::Released => Step::Done(position.ip),
+                ScalarStep::Fallback => Step::Slow,
+            }
+        } else {
+            self.store_through_reference(position, local, value)
+        };
         if take && matches!(step, Step::Done(_)) {
             self.release_register(from);
         }
@@ -295,7 +305,7 @@ impl Machine<'_> {
 
     /// Empties a register, as the VM's `Clear` does: a typed property that
     /// shared its reference with this register alone holds a value again.
-    fn release_register(&mut self, slot: usize) {
+    pub(super) fn release_register(&mut self, slot: usize) {
         if let Some(Some(Value::Reference(cell))) =
             self.registers.slot_mut_at(slot).map(Option::take)
         {

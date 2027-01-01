@@ -122,9 +122,12 @@ impl Machine<'_> {
                     .function(position.frame.function)
                     .returns_reference
                 {
-                    return Step::Slow;
+                    return self.leave_by_reference::<GUARDED>(position.frame, source);
                 }
                 self.leave_plain_general::<GUARDED>(position.frame, Some(source))
+            }
+            Instruction::ReturnReference { src } => {
+                self.leave_by_reference::<GUARDED>(position.frame, src)
             }
             Instruction::Capture { src, kind } => {
                 use phera_bytecode::CaptureKind;
@@ -264,10 +267,10 @@ impl Machine<'_> {
                 self.fetch_known_constant::<GUARDED>(position, dst, constant)
             }
             Instruction::Assign { local, src } => {
-                self.assign_through_reference(position, local, src, false)
+                self.assign_through_reference::<GUARDED>(position, local, src, false)
             }
             Instruction::AssignTake { local, src } => {
-                self.assign_through_reference(position, local, src, true)
+                self.assign_through_reference::<GUARDED>(position, local, src, true)
             }
             Instruction::BuiltinUnary { op, dst, src }
             | Instruction::NamespacedBuiltin { op, dst, src } => {
