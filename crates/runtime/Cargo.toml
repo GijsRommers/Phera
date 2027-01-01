@@ -58,6 +58,7 @@ phera-value.workspace = true
 phera-vm.workspace = true
 nix = { workspace = true, features = ["signal"] }
 smallvec.workspace = true
+foldhash.workspace = true
 chrono.workspace = true
 bytes.workspace = true
 futures-util.workspace = true

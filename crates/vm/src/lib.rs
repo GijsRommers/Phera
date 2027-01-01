@@ -569,7 +569,7 @@ impl Vm {
                 self.code.names.insert(&function.name, index);
             }
         }
-        self.include_state.record_entry(main, unit.file.clone());
+        self.include_state.record_entry(main, unit);
         let registers = unit.main.registers as usize;
         self.registers.grow_to(registers);
         self.push_php_frame(Frame::new(main, 0, None));

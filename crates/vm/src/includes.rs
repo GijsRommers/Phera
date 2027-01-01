@@ -131,7 +131,7 @@ impl Vm {
             self.set(destination, Value::Bool(true));
             return Ok(());
         }
-        self.include_state.record(unit.file.clone());
+        self.include_state.record(&unit);
         self.enter_scoped_unit(unit, Some(destination))
     }
 }

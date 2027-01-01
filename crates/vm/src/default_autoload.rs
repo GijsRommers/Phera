@@ -26,7 +26,7 @@ impl Vm {
             if self.include_state.contains(&unit.file) {
                 continue;
             }
-            self.include_state.record(unit.file.clone());
+            self.include_state.record(&unit);
             self.enter_scoped_unit(unit, None)?;
             self.interpret(stop).await?;
             if self.classes.get_unqualified(base.as_bytes()).is_some() {

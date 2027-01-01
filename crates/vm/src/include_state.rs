@@ -1,13 +1,40 @@
 //! Runtime loading and include-once history belong to the current PHP request.
 
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use foldhash::fast::RandomState;
-use indexmap::IndexSet;
+use indexmap::{Equivalent, IndexSet};
+use phera_bytecode::CompiledUnit;
 
 use crate::{CodeLoader, IncludeCachePolicy, code_table::FunctionIndex};
 
-type IncludedSet = IndexSet<String, RandomState>;
+/// A file that has run, by its full path: the code has it already.
+#[derive(Clone)]
+struct IncludedFile(Arc<CompiledUnit>);
+
+impl Hash for IncludedFile {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.file.as_str().hash(state);
+    }
+}
+
+impl PartialEq for IncludedFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.file == other.0.file
+    }
+}
+
+impl Eq for IncludedFile {}
+
+impl Equivalent<IncludedFile> for str {
+    fn equivalent(&self, file: &IncludedFile) -> bool {
+        self == file.0.file
+    }
+}
+
+type IncludedSet = IndexSet<IncludedFile, RandomState>;
 
 /// The runtime supplies code; the VM remembers which files have executed.
 ///
@@ -74,22 +101,23 @@ impl IncludeState {
         self.entry_script
     }
 
-    pub(crate) fn record_entry(&mut self, main: FunctionIndex, file: String) {
+    pub(crate) fn record_entry(&mut self, main: FunctionIndex, unit: &Arc<CompiledUnit>) {
         self.entry_script = Some(main);
-        self.record(file);
+        self.record(unit);
     }
 
     pub(crate) fn files(&self) -> impl Iterator<Item = &String> {
-        self.base.iter().chain(self.added.iter())
+        let files = self.base.iter().chain(self.added.iter());
+        files.map(|file| &file.0.file)
     }
 
     pub(crate) fn contains(&self, file: &str) -> bool {
         self.base.contains(file) || self.added.contains(file)
     }
 
-    pub(crate) fn record(&mut self, file: String) {
-        if !self.base.contains(&file) {
-            self.added.insert(file);
+    pub(crate) fn record(&mut self, unit: &Arc<CompiledUnit>) {
+        if !self.base.contains(unit.file.as_str()) {
+            self.added.insert(IncludedFile(unit.clone()));
         }
     }
 }
@@ -100,11 +128,15 @@ mod tests {
 
     use super::IncludeState;
 
+    fn file(name: &str) -> std::sync::Arc<phera_bytecode::CompiledUnit> {
+        phera_compiler::compile("<?php", name).unwrap().into()
+    }
+
     #[test]
     fn forked_shares_snapshot_base_and_isolates_request_includes() {
         let mut boot = IncludeState::new();
-        boot.record("a.php".into());
-        boot.record("b.php".into());
+        boot.record(&file("a.php"));
+        boot.record(&file("b.php"));
 
         // Snapshot creation flattens boot's added files into a shared Rc base.
         let snapshot = boot.forked();
@@ -115,7 +147,7 @@ mod tests {
         assert!(Rc::ptr_eq(&snapshot.base, &req1.base));
         assert!(Rc::ptr_eq(&snapshot.base, &req2.base));
 
-        req1.record("c.php".into());
+        req1.record(&file("c.php"));
         assert!(req1.contains("a.php"));
         assert!(req1.contains("c.php"));
         assert!(!req2.contains("c.php"));

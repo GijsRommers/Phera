@@ -456,9 +456,9 @@ async fn files_are_included_from_every_place() {
     );
     let page = |loading: [&str; 2], count: &str, other: &str, last: &str| {
         format!(
-            "[\"value.php\",\"changed\",1] [true,1,true,true] line.php[3,true,true] \
+            "[\"value.php\",\"changed\",1] [true,1,true,true] line.php[3,true,false] \
              value.php\"value.php\" [[3,true,false],\"value.php\"]\n\
-             ~in-file thrown throws.php:3 include1 value1 nowhere {}\
+             ~in-file thrown throws.php:3 include value1 nowhere {}\
              Class \"Nowhere\" not found Broken.php:2\n\
              {}Child-child 2 {count}\nhelper1 \n\
              value.php,once.php,line.php,throws.php,Broken.php,Nowhere.php,\
