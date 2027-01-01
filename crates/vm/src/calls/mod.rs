@@ -64,6 +64,7 @@ mod fast_path_sends;
 mod fast_places;
 pub(crate) mod fast_properties;
 mod fast_property_elements;
+mod fast_reference_returns;
 mod fast_references;
 mod fast_static_properties;
 mod fast_throws;

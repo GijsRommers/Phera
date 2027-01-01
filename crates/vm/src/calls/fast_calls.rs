@@ -347,7 +347,7 @@ impl Machine<'_> {
     /// Whether the class type or `callable` that `frame`'s function declares
     /// takes `value`, which is no reference. `static` is the class of
     /// `$this`, or a static method's called class.
-    fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
+    pub(super) fn returns_declared_class(&self, frame: Frame, value: &Value) -> bool {
         if !value.is_object() {
             let mask = self.code.facts(frame.function).return_mask;
             return mask.is_some_and(|mask| self.accepts_callable(mask, value));

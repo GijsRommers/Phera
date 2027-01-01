@@ -331,6 +331,9 @@ impl Machine<'_> {
         let Some(path) = function.paths.get(path.index()) else {
             return Step::Slow;
         };
+        if fuse && let Some(step) = self.return_place_value(position, destination, path) {
+            return step;
+        }
         let Path {
             base: PathBase::Register(local),
             steps,
