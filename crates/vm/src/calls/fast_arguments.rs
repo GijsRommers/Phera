@@ -23,6 +23,7 @@ use phera_value::{ArrayKey, Value};
 use crate::calls::call_state::CallTarget;
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::prepared_call::{CallFlags, PreparedCall, PreparedCallee};
+use crate::code_table::FunctionIndex;
 
 impl Machine<'_> {
     /// Validate the whole spread before writing any argument. The VM handles
@@ -229,30 +230,67 @@ impl Machine<'_> {
             return Step::Slow;
         };
         let index = call.sent as usize;
-        let frame = position.frame;
-        if !self.takes_reference(&call, index)
-            || (frame.has_extras() && !self.variables_are_registers())
-            || self.code.local(frame.function).is_none()
-        {
+        if !self.takes_reference(&call, index) {
             return Step::Slow;
         }
-        let slot = frame.base() + local.index();
-        let accepted = match self.registers.stored_at(slot) {
-            Some(Some(value)) => value
-                .try_deref()
-                .is_ok_and(|value| self.accepts_reference(call.callee, index, &value)),
-            Some(None) => self.accepts_reference(call.callee, index, &Value::Null),
-            None => false,
+        let Some(reference) = self.sent_local_reference(position, local, (call.callee, index))
+        else {
+            return Step::Slow;
         };
-        if !accepted {
-            return Step::Slow;
-        }
-        let reference = self.register_reference(slot);
         self.registers.put(call.base() + index, reference);
         if let Some(call) = self.stack.last_call_mut() {
             call.mark_sent(index, true);
         }
         Step::Done(position.ip)
+    }
+
+    /// The reference to a local that such a send gives parameter `index` of
+    /// `callee`.
+    fn sent_local_reference(
+        &mut self,
+        position: Position,
+        local: Reg,
+        (callee, index): (PreparedCallee, usize),
+    ) -> Option<Value> {
+        let frame = position.frame;
+        if (frame.has_extras() && !self.variables_are_registers())
+            || self.code.local(frame.function).is_none()
+        {
+            return None;
+        }
+        let slot = frame.base() + local.index();
+        let accepted = match self.registers.stored_at(slot)? {
+            Some(value) => value
+                .try_deref()
+                .is_ok_and(|value| self.accepts_reference(callee, index, &value)),
+            None => self.accepts_reference(callee, index, &Value::Null),
+        };
+        accepted.then(|| self.register_reference(slot))
+    }
+
+    /// `send`, in a run of sends, to parameter `index` of `function`, which
+    /// takes no value: the reference to the variable, property or element it
+    /// sends. `None`, with nothing changed that PHP code could see, for the
+    /// separate send to do.
+    #[inline(never)]
+    pub(super) fn sent_reference(
+        &mut self,
+        position: Position,
+        send: &phera_bytecode::Instruction,
+        (function, index): (FunctionIndex, usize),
+    ) -> Option<Value> {
+        use phera_bytecode::Instruction;
+        if !self.code.takes_reference(function, index) {
+            return None;
+        }
+        let parameter = (PreparedCallee::Php(function), index);
+        match *send {
+            Instruction::SendLocal { local } => {
+                self.sent_local_reference(position, local, parameter)
+            }
+            Instruction::SendPath { path } => self.sent_place_reference(position, path, parameter),
+            _ => None,
+        }
     }
 
     /// For a running frame with a side table (one inside `foreach`, say):

@@ -293,6 +293,34 @@ impl Machine<'_> {
         read_computed_property(reader, object, (name_str, &array_key), quiet)
     }
 
+    /// [`Self::resolve_prop`] for a name that only the running code knows:
+    /// `$object->{$name}`.
+    #[inline(never)]
+    pub(super) fn resolve_computed_prop(
+        &self,
+        position: Position,
+        object: &Object,
+        name: Reg,
+        scope: Option<ClassIndex>,
+    ) -> Option<PackedProp> {
+        if self.classes.has_lazy_objects && object.lazy().is_some() {
+            return None;
+        }
+        let name = self
+            .registers
+            .string_at(position.frame.base() + name.index())?;
+        let name = std::str::from_utf8(name.as_bytes()).ok()?;
+        let class = object.class.as_any().downcast_ref::<Class>()?;
+        let table = class.property_table();
+        if table.has_native_props() {
+            return None;
+        }
+        let scope_name = scope.map(|scope| self.classes.class(scope).name.as_str());
+        let slot = class.instance_property_named(name, scope_name)?;
+        let packed = table.by_slot(slot)?;
+        packed.visible_to(scope, self.classes).then_some(packed)
+    }
+
     /// Borrow the UTF-8 name and non-normalized string [`ArrayKey`] from a
     /// `DynamicProperty` register, reading the register word once without
     /// decoding an immediate.

@@ -8,12 +8,13 @@
 //! The instruction that finds a PHP callee reserves the callee's window and
 //! goes on with what follows it: each send writes its argument straight to
 //! its parameter's register, and the loads between them (a literal, a copied
-//! variable, a class name, an array element) run in place. When that reaches
+//! variable, a class name, an array element) run in place. A parameter that
+//! takes a reference gets one to the variable or property. When that reaches
 //! the `Call`, the frame is pushed around the window: no record of a call
 //! being prepared was made, and no argument was moved twice.
 //!
 //! The first instruction that is anything else (another call among the
-//! arguments, an undefined variable, a type to convert, a reference) stops
+//! arguments, an undefined variable, a type to convert) stops
 //! it. Every instruction before that one has run, once and for good, so the
 //! window becomes the prepared call it would have been
 //! (`calls::prepared_call`) and the loop goes on there as it always did.
@@ -248,6 +249,11 @@ impl Machine<'_> {
                     arguments: CallbackArguments::Positional,
                 } => {
                     if !facts.takes_value(sent) {
+                        if self.put_reference(position, (ip, instruction), (function, base, sent)) {
+                            sent += 1;
+                            ip += 1;
+                            continue;
+                        }
                         break None;
                     }
                     let slot = caller_base + src.index();
@@ -311,6 +317,11 @@ impl Machine<'_> {
                 }
                 I::SendPath { path } => {
                     if !facts.takes_value(sent) {
+                        if self.put_reference(position, (ip, instruction), (function, base, sent)) {
+                            sent += 1;
+                            ip += 1;
+                            continue;
+                        }
                         break None;
                     }
                     let at = Position {
@@ -393,6 +404,27 @@ impl Machine<'_> {
             count: sent,
             destination,
         }
+    }
+
+    /// The send `instruction` at `ip` to a parameter that takes no value:
+    /// its reference in the register for argument `index` of `function`.
+    /// Whether the send is done.
+    #[inline(never)]
+    fn put_reference(
+        &mut self,
+        position: Position,
+        (ip, instruction): (usize, &Instruction),
+        (function, base, index): (FunctionIndex, usize, usize),
+    ) -> bool {
+        let at = Position {
+            ip: ip + 1,
+            ..position
+        };
+        let Some(reference) = self.sent_reference(at, instruction, (function, index)) else {
+            return false;
+        };
+        self.registers.put_empty(base + index, reference);
+        true
     }
 
     /// The register and value of a load that feeds a later send, when the
