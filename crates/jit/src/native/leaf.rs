@@ -68,12 +68,9 @@ pub(crate) fn emit(
 
 /// A method may be overridden between requests. The second parameter is
 /// the checked operation from the current receiver, never a code address.
-pub(crate) fn method_signature(projected: bool) -> Signature {
+pub(crate) fn method_signature() -> Signature {
     let mut sig = signature();
     sig.params.push(AbiParam::new(I64));
-    if projected {
-        sig.params.extend([AbiParam::new(I64); 2]);
-    }
     sig
 }
 
@@ -83,39 +80,11 @@ pub(crate) fn method_body(func: &mut Function, config: TargetFrontendConfig) {
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
-    if let &[bits, tag, operation, encoded] = b.block_params(entry) {
-        use cranelift_codegen::ir::condcodes::IntCC;
-        // A projected leaf returns the source pair unchanged, the bool of
-        // an isset test, or a checked integer. UNDEF signals overflow and
-        // leaves both original PHP calls intact.
-        let calc = b.create_block();
-        let other = b.create_block();
-        let arithmetic = b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, operation, crate::projection::ARITHMETIC);
-        b.ins().brif(arithmetic, calc, &[], other, &[]);
-        b.switch_to_block(calc);
-        let (value, overflow) = crate::lower::method_arithmetic(&mut b, bits, encoded);
-        let fail = b.ins().iconst(I64, crate::UNDEF as i64);
-        let result_tag = b.ins().select(overflow, fail, tag);
-        b.ins().return_(&[value, result_tag]);
-        b.switch_to_block(other);
-        let test = b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, operation, crate::projection::ISSET);
-        let set = b.ins().icmp_imm_s(IntCC::NotEqual, tag, crate::NULL as i64);
-        let boolean = b.ins().uextend(I64, set);
-        let bool_tag = b.ins().iconst(I64, crate::BOOL as i64);
-        let result_tag = b.ins().select(test, bool_tag, tag);
-        let value = b.ins().select(test, boolean, bits);
-        b.ins().return_(&[value, result_tag]);
-    } else {
-        let lhs = b.block_params(entry)[0];
-        let encoded = b.block_params(entry)[1];
-        let (value, overflow) = crate::lower::method_arithmetic(&mut b, lhs, encoded);
-        let flag = b.ins().uextend(I64, overflow);
-        b.ins().return_(&[value, flag]);
-    }
+    let lhs = b.block_params(entry)[0];
+    let encoded = b.block_params(entry)[1];
+    let (value, overflow) = crate::lower::method_arithmetic(&mut b, lhs, encoded);
+    let flag = b.ins().uextend(I64, overflow);
+    b.ins().return_(&[value, flag]);
     b.seal_all_blocks();
     b.finalize(config);
 }

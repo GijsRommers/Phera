@@ -349,7 +349,6 @@ fn short_loop_exit_commits_and_can_go_in_again() {
             Dispatch::default(),
             Request {
                 loops: None,
-                function: None,
                 snapshot: None,
                 code: &code,
                 ip: 1,
@@ -360,7 +359,6 @@ fn short_loop_exit_commits_and_can_go_in_again() {
                 resolve: &|_| None,
             },
             |_, _, _| None,
-            |_| None,
             |_| None,
         )
     };
@@ -514,7 +512,6 @@ fn loops_and_stable_property_offsets() {
             Dispatch::default(),
             Request {
                 loops: None,
-                function: None,
                 snapshot: None,
                 code: &code,
                 ip: 0,
@@ -530,7 +527,6 @@ fn loops_and_stable_property_offsets() {
                 }
                 Some((slot, Value::Int(n)))
             },
-            |_| None,
             |_| None,
         )
     };
@@ -719,7 +715,7 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     let mut result = None;
     Exit {
         left: None,
-        lookup: None,
+        predicate: false,
         counter: None,
         append: None,
         effect: false,
@@ -800,46 +796,6 @@ fn unsupported_constructor_preserves_the_branch_before_it() {
 }
 
 #[test]
-fn folded_arguments_survive_late_overflow_and_budget_misses() {
-    let code = vec![
-        I::CallDirect {
-            function: FunctionId(1),
-            args: Reg(0),
-            count: 4,
-            by_copy: true,
-            dst: Reg(4),
-            result: CallResult::Used,
-        },
-        I::Return { src: Reg(4) },
-    ]
-    .into();
-    let plan = Plan::new(&code, 0).unwrap();
-    let args = [
-        Some(Value::Int(9)),
-        Some(Value::Int(5)),
-        Some(Value::Int(3)),
-        Some(Value::Int(2)),
-        None,
-    ];
-    let load = |slots: &[Option<Value>]| {
-        plan.layout
-            .load(slots, &[], &|_| Some(Value::Int(1 | (2 << 4))))
-            .unwrap()
-    };
-    let mut window = load(&args);
-    let native = native::Native::compile(&plan, &window).unwrap();
-    assert_eq!(native.invoke(&mut window, 1, &args), 1 << 32);
-    assert!(window.value(4).is_none());
-    assert_eq!(native.invoke(&mut window, 2, &args), 1 << 32 | 1);
-    assert!(matches!(window.value(4), Some(Value::Int(14))));
-    let mut large = args;
-    large[3] = Some(Value::Int(i64::MAX));
-    let mut window = load(&large);
-    assert_eq!(native.invoke(&mut window, 2, &large), 2 << 32);
-    assert!(window.value(4).is_none());
-}
-
-#[test]
 fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     let code: Code = vec![
         I::IterStart {
@@ -883,7 +839,6 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
             Dispatch::default(),
             Request {
                 loops: None,
-                function: None,
                 snapshot: Some(Snapshot {
                     array,
                     next: 0,
@@ -898,7 +853,6 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
                 resolve: &|_| None,
             },
             |_, _, _| None,
-            |_| None,
             |_| None,
         )
     };
@@ -928,7 +882,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     let mut out = [None, None, None];
     Exit {
         left: None,
-        lookup: None,
+        predicate: false,
         counter: None,
         append: None,
         cursor: Some(usize::MAX),
@@ -965,7 +919,6 @@ fn tier_two_keeps_long_walks_with_a_short_body() {
         let array = PhpArray::from_values((0..elements).map(|_| Value::Int(1)), elements);
         tier_two_walks(&Request {
             loops: None,
-            function: None,
             snapshot: Some(Snapshot {
                 array: &array,
                 next: 0,
@@ -1058,7 +1011,7 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
     let mut out = [None, None, None];
     Exit {
         left: None,
-        lookup: None,
+        predicate: false,
         counter: None,
         append: None,
         cursor: None,
@@ -1153,149 +1106,6 @@ fn guarded_method_loop_rebinds_operations_and_leaves_the_call_intact_on_failure(
 }
 
 #[test]
-fn method_handoff_guards_arguments_and_preserves_cold_entry_schedule() {
-    for init in [
-        static_init(),
-        I::InitMethodCall {
-            receiver: Reg(1),
-            method: phera_bytecode::NameId(0),
-        },
-    ] {
-        let code = vec![
-            init,
-            I::SendLocal { local: Reg(0) },
-            I::SendLocal { local: Reg(0) },
-            I::Call {
-                dst: Reg(2),
-                result: CallResult::Used,
-            },
-            I::Return { src: Reg(2) },
-        ]
-        .into();
-        let plan = Plan::new(&code, 0).unwrap();
-        assert_eq!(plan.layout.effect, Some(0));
-        assert!(plan.worth_compiling(true));
-        assert!(!plan.worth_compiling(false));
-        let mut w = plan
-            .layout
-            .load(&[None, None, None], &[], &|_| None)
-            .unwrap();
-        let native = native::Native::compile(&plan, &w).unwrap();
-        assert_eq!(native.invoke(&mut w, 5, &[]), 5 << 32);
-        w.set(0, Some(&Value::Int(2)));
-        if matches!(init, I::InitMethodCall { .. }) {
-            assert_eq!(native.invoke(&mut w, 5, &[]), 5 << 32);
-            w.tags[1] = OBJECT;
-        }
-        assert_eq!(native.invoke(&mut w, 5, &[]), (5 << 32) | EFFECT as u64);
-        assert_eq!(native.invoke(&mut w, 1, &[]), 1 << 32);
-    }
-}
-
-#[test]
-fn projected_method_rebinds_tags_ownership_and_operation() {
-    let code = vec![
-        static_init(),
-        I::SendLocal { local: Reg(0) },
-        I::Call {
-            dst: Reg(1),
-            result: CallResult::Used,
-        },
-        I::Return { src: Reg(1) },
-        I::ReturnNull,
-    ]
-    .into();
-    let plan = Plan::new(&code, 0).unwrap();
-    assert!(plan.layout.projection.is_some());
-    let slots = [None, None];
-    assert!(plan.layout.load(&slots, &[], &|_| None).is_none());
-    let load = |input: Projected| {
-        let once = std::cell::Cell::new(Some(input));
-        plan.layout
-            .load_guarded(None, &slots, &[], |_, _| None, &|_| None, &|_| once.take())
-            .unwrap()
-    };
-    let array = Shared::new(PhpArray::from_values([Value::Int(1)], 1));
-    let mut w = load(Projected::Return(Value::Array(array.clone())));
-    let native = native::Native::compile(&plan, &w).unwrap();
-    assert_eq!(native.invoke(&mut w, 1, &slots), 1 << 32);
-    assert_eq!(w.tags[1], UNDEF);
-    assert_eq!(Shared::strong_count(&array), 2);
-    drop(w);
-    assert_eq!(Shared::strong_count(&array), 1);
-    let mut w = load(Projected::Return(Value::Array(array.clone())));
-    assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
-    let mut out = None;
-    Exit {
-        left: None,
-        lookup: None,
-        counter: None,
-        append: None,
-        ip: 3,
-        work: 1,
-        effect: false,
-        cursor: None,
-        trace: false,
-        writes: plan.layout.writes,
-        window: w,
-    }
-    .commit(|i, value| {
-        assert_eq!(i, 1);
-        out = value;
-    });
-    assert_eq!(Shared::strong_count(&array), 2);
-    drop(out);
-    assert_eq!(Shared::strong_count(&array), 1);
-    for (input, expected) in [
-        (Value::Null, false),
-        (Value::Bool(false), true),
-        (Value::from(""), true),
-    ] {
-        let mut w = load(Projected::Isset(input));
-        assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
-        assert_eq!((w.tags[1], w.bits[1]), (BOOL, u64::from(expected)));
-    }
-    let mut overflow = load(Projected::Arithmetic {
-        lhs: i64::MAX,
-        encoded: method_operand(Op::Add, 1).unwrap(),
-    });
-    assert_eq!(native.invoke(&mut overflow, 8, &slots), 8 << 32);
-    assert_eq!(overflow.tags[1], UNDEF);
-}
-
-#[test]
-fn packaged_prefix_never_starts_an_unresolved_call() {
-    let code = vec![
-        I::LoadConst {
-            dst: Reg(1),
-            constant: ConstId(0),
-        },
-        method_call(),
-        I::ReturnNull,
-    ]
-    .into();
-    assert!(Plan::new(&code, 0).is_none());
-    let plan = Plan::inspect_region(
-        &code,
-        0,
-        Some(&|_| None),
-        &|_| None,
-        Some(&Function::default()),
-    )
-    .unwrap();
-    assert_eq!(plan.ops.len(), 1);
-    assert_eq!(plan.layout.effect, None);
-    let mut window = plan
-        .layout
-        .load(&[None, None, None], &[Value::from("argument")], &|_| None)
-        .unwrap();
-    let native = native::Native::compile(&plan, &window).unwrap();
-    assert_eq!(native.invoke(&mut window, 8, &[]), (8 << 32) | 1);
-    assert_eq!(window.tags[1], STRING);
-    assert_eq!(window.tags[2], UNDEF);
-}
-
-#[test]
 fn instanceof_branches_recheck_the_live_answer_and_keep_the_operand_invariant() {
     let code = vec![
         I::InstanceOfBranchIf {
@@ -1356,105 +1166,6 @@ fn conditional_class_read_preserves_the_native_prefix() {
     let mut window = plan.layout.load(&slots, &[], &|_| None).unwrap();
     let native = native::Native::compile(&plan, &window).unwrap();
     assert_eq!(native.invoke(&mut window, 8, &slots), (8 << 32) | 4);
-    assert_eq!(window.tags[2], UNDEF);
-}
-
-#[test]
-fn coalesce_publishes_only_the_selected_owner_and_rejects_bad_edges() {
-    let dst = Reg(2);
-    let mut ops = vec![
-        I::Fetch {
-            dst,
-            path: PathId(0),
-            mode: FetchMode::Quiet,
-        },
-        I::JumpIfNotNull {
-            value: dst,
-            target: Target(3),
-            quiet: false,
-        },
-        I::Move { dst, src: Reg(1) },
-        I::Return { src: dst },
-    ];
-    let code = Code::from(ops.clone());
-    let plan = Plan::new(&code, 0).unwrap();
-    let slots = [None, Some(Value::from("absent")), None];
-    let load = |value: &Value| {
-        plan.layout
-            .load(&slots, &[], &|_| duplicate_for_return(value))
-            .unwrap()
-    };
-    let native = native::Native::compile(&plan, &load(&Value::Null)).unwrap();
-    for (value, expected) in [
-        (Value::Null, "absent"),
-        (Value::from("0"), "0"),
-        (Value::from(""), ""),
-    ] {
-        let mut window = load(&value);
-        assert_eq!(native.invoke(&mut window, 3, &slots), 3 << 32 | 3);
-        let mut written = None;
-        Exit {
-            left: None,
-            lookup: None,
-            counter: None,
-            append: None,
-            effect: false,
-            cursor: None,
-            trace: false,
-            ip: 3,
-            work: 0,
-            writes: plan.layout.writes,
-            window,
-        }
-        .commit(|dst, v| {
-            assert_eq!(dst, 2);
-            written = v;
-        });
-        assert_eq!(written.unwrap().as_str_bytes(), Some(expected.as_bytes()));
-    }
-    ops[1] = I::JumpIfNotNull {
-        value: dst,
-        target: Target(2),
-        quiet: false,
-    };
-    assert!(expression::Expression::plan(&ops, &|_| None).is_none());
-}
-
-#[test]
-fn concat_rechecks_tags_before_allocating_or_writing_the_return() {
-    let code = vec![
-        I::Binary {
-            op: Op::Concat,
-            lhs: Reg(0),
-            rhs: Reg(1),
-            dst: Reg(2),
-        },
-        I::Return { src: Reg(2) },
-    ]
-    .into();
-    let plan = Plan::new(&code, 0).unwrap();
-    let load = |right| {
-        plan.layout
-            .load(&[Some(Value::from("a\0")), Some(right), None], &[], &|_| {
-                None
-            })
-            .unwrap()
-    };
-    let mut window = load(Value::from("b"));
-    let native = native::Native::compile(&plan, &window).unwrap();
-    let invoke = |window: &mut Window| {
-        plan.layout
-            .invoke(window, None, 3, |w, b| native.invoke(w, b, &[]))
-            .unwrap()
-            .0
-    };
-    assert_eq!(invoke(&mut window), 3 << 32 | 1);
-    assert_eq!(
-        window.retained[0].as_ref().unwrap().as_str_bytes(),
-        Some(b"a\0b".as_slice())
-    );
-    let mut window = load(Value::Int(9));
-    assert_eq!(invoke(&mut window), 3 << 32);
     assert_eq!(window.tags[2], UNDEF);
 }
 
@@ -1530,78 +1241,4 @@ fn counter_resumes_before_overflow_and_after_completed_calls() {
             )))
             .is_none()
     );
-}
-
-#[test]
-fn guarded_isset_loop_preserves_the_initializer_on_a_hit() {
-    use phera_bytecode::{NameId, Parameter};
-    let parameter = |name| Parameter {
-        name: NameId(name),
-        default_display: None,
-        ty: None,
-        by_reference: false,
-        variadic: false,
-        has_default: false,
-        line: 1,
-    };
-    let empty = Value::Array(Shared::new(PhpArray::new()));
-    let mut f = Function {
-        parameters: vec![parameter(0), parameter(1)],
-        locals: vec![NameId(0), NameId(1), NameId(2)],
-        registers: 5,
-        instructions: vec![
-            I::LoadConst {
-                dst: Reg(3),
-                constant: ConstId(0),
-            },
-            I::Assign {
-                local: Reg(2),
-                src: Reg(3),
-            },
-            I::Jump { target: Target(4) },
-            I::ReturnNull,
-            I::FetchIndex {
-                dst: Reg(4),
-                base: Reg(0),
-                index: Reg(1),
-                path: PathId(0),
-                mode: FetchMode::Isset,
-            },
-            I::JumpIfNotNull {
-                value: Reg(4),
-                quiet: false,
-                target: Target(8),
-            },
-            I::Clear { reg: Reg(4) },
-            I::Jump { target: Target(10) },
-            I::Clear { reg: Reg(4) },
-            I::Jump { target: Target(3) },
-            I::Return { src: Reg(1) },
-            I::ReturnNull,
-        ]
-        .into(),
-        ..Function::default()
-    };
-    let plan = lookup::plan(&f.instructions).unwrap();
-    let load = |key| {
-        let values = Shared::new(PhpArray::from_values([Value::Null, Value::Bool(false)], 2));
-        let slots = [Some(Value::Array(values)), Some(key), None, None, None];
-        plan.layout.load_guarded(
-            Some(&f),
-            &slots,
-            std::slice::from_ref(&empty),
-            |_, _| None,
-            &|_| None,
-            &|_| None,
-        )
-    };
-    let native = native::Native::compile(&plan, &load(Value::Int(0)).unwrap()).unwrap();
-    for (key, expected) in [(0, 10), (1, 0), (2, 10)] {
-        let mut window = load(Value::Int(key)).unwrap();
-        assert_eq!(native.invoke(&mut window, 7, &[]), (7 << 32) | expected);
-        assert_eq!(window.take(2).is_some(), expected != 0);
-    }
-    assert!(load(Value::Null).is_none());
-    f.instructions[7] = I::Jump { target: Target(9) };
-    assert!(lookup::plan(&f.instructions).is_none());
 }

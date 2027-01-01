@@ -66,15 +66,6 @@ and missing or uninitialized slots stay in the VM. Ordinary property reads
 also check the slot offset chosen at compilation against the live site.
 A change of receiver can use a body only if the new site's guards pass.
 
-A method initializer can end a region. Generated code checks the object
-tag, available local sends and work budget. It commits earlier writes
-before the VM resolves the method and runs the sends in PHP order. A
-failed lookup resumes at the initializer. A partial send, frame switch
-or yield uses the continuation published by the VM. Runtime compilation
-skips these handoffs when fewer than four other operations precede the
-call. Packaged entries are already compiled. The build explanation
-counts guarded handoffs separately from direct calls.
-
 A loop can instead call a checked integer leaf without a PHP frame.
 The guard reads the current method table or the request's resolved
 static site, including caller scope and late-bound class. The native
@@ -150,9 +141,8 @@ the shared owner. A maximum count declines before overflow. Each input
 owns its own value. The payload holds string truth in bit 0, the
 input number in bits 1 through 3 and length above bit 3. A counted
 input flows only into its own destination. The source copy for a
-by-value loop gets its own staged owner. Other moves require scalars
-except for a single move immediately returned by value. Commit transfers surviving owners and
-drops the rest. No existing heap owner can be overwritten by this step.
+by-value loop gets its own staged owner. Other moves require scalars.
+Commit transfers surviving owners and drops the rest. No existing heap owner can be overwritten by this step.
 
 At a counted append loop, the native region guards the array and integer
 tags, computes the next range of counters and charges only taken backedges.
@@ -174,27 +164,6 @@ plain backedge spends a work unit and reuses the register window.
 A reference element exits before advancing. A guard miss after binding
 resumes in the body with the next cursor. Writes to the iterated array,
 object iteration and by-reference loops stay with the VM.
-
-A write to a declared property of the current receiver ends the region.
-The VM first commits the preceding registers, then validates the writable
-site, class, scope, lazy state and type. A miss resumes at the assignment.
-A successful replacement drops the previous owner and returns to VM
-dispatch before another instruction can run.
-
-A taken `new` edge can allocate a user class with a literal property
-template or call the VM's verified promoted constructor helper. The
-class must already be linked. Magic methods, hooks, internal layouts,
-argument conversion and general constructors keep their PHP paths.
-The trace prints `native new` only after a successful allocation.
-
-A complete forwarding call can combine two to four integer arguments
-with checked addition, subtraction and multiplication in left-to-right
-order. The live body supplies two bits per operation. Actual sends or
-contiguous argument moves determine the operands. Overflow, a type miss
-or a frame limit leaves the whole call to PHP, including argument setup.
-A leaf that returns a string, array or object parameter by value can
-project it from the caller, including a direct send of `$this`. Even
-unused arguments must satisfy their declared types without coercion.
 
 One bit per instruction marks the general send and call sequence. A
 branch into that sequence rejects the region. The native call consumes
@@ -227,11 +196,7 @@ Packaged constructors and closures may start in native code at IP zero, when
 that leads into a loop.
 The VM retains the frame, bound receiver, captures and return convention.
 A closure cannot specialize a receiver or a scope-sensitive lookup. A
-reference in the scalar window declines entry. A package can also guard
-local sends at a named call or an empty destination at an array literal.
-The VM resolves the call or builds the array at that instruction. These
-terminal handoffs appear separately in `--explain` and can overlap the
-constructor and closure counts.
+reference in the scalar window declines entry.
 
 The analyzer propagates return types along direct edges until the worklist
 is empty. An unknown cycle cannot bootstrap its own proof. Only a sealed
@@ -249,13 +214,8 @@ These checks preserve lazy initialization, visibility, warnings and PHP
 return coercions. Arrays requiring the JIT's external helper stay in the
 VM. No application or framework name participates in selection.
 
-Strict builds project fixed reads and sealed forwarding targets from
-each analyzed world before assembly. A complete forward to one checked
-integer add, subtract or multiply can inline its callee. The actual
-send registers determine argument order and duplication. Other sends
-use ordinary VM argument handling. Cross-file forwards resolve the live
-declaration on every entry, including calls made before the first include.
-The original PHP return remains in the VM.
+Strict builds take the slots of fixed reads from each analyzed world
+before assembly.
 
 Both strict and hybrid builds also use open-world predictions. Class
 layouts suggest a slot number. Native storage types and PHPDoc can
@@ -264,18 +224,7 @@ match the current class, scope, readability and slot. The generated
 arithmetic checks the actual tags and exits on a mismatch. A stale
 annotation can cost a fast path but cannot change a PHP value.
 
-A predicted method can inline only a complete, pure integer forward.
-The live receiver and scope must match the dispatch record and its
-target must own the exact pinned bytecode. The expression uses no
-receiver state. The binder can omit a repeated parameter mask scan
-when every operand comes from an integer parameter and the callee has
-a fixed, by-value integer signature. Overflow resumes at the call.
 No analyzer or PHPDoc lookup runs during a request.
-
-Strict packages leave a single literal load after class declarations in
-the VM. The build still emits and validates these entries, so the build
-summary counts them. Set `PHERA_AOT_DECLARATIONS=1` to enable them in
-the same executable for comparison. Hybrid dispatch is unchanged.
 
 ### Packaging and publication
 
@@ -288,10 +237,9 @@ the group's entry and Tail callees, resolving every local reference before
 any bytes are written. Unexpected external relocations fail the build.
 A temporary file in the output directory is installed with an atomic rename.
 
-The file contains the runtime, PHB, 40-byte version 2 rows (unit, ordinal,
-bytecode IP, text offset, target unit and ordinal as little-endian u32,
-then eight little-endian u16 slot predictions), aligned code groups and a 56-byte
-footer. The footer records magic, version, architecture, three lengths and
+The file contains the runtime, PHB, 32-byte version 3 rows (unit, ordinal,
+bytecode IP and text offset as little-endian u32, then eight little-endian
+u16 slot predictions), aligned code groups and a 56-byte footer. The footer records magic, version, architecture, three lengths and
 a BLAKE2b-128 digest over the three section digests. Checksums detect
 corruption. They do not authenticate an executable. Only the executable
 already launched by the OS, opened via `/proc/self/exe`, supplies native
@@ -376,14 +324,11 @@ reads, small-cache eviction and 1,536 compilations across 12 workers. On
 Linux the lifecycle test also measures anonymous executable mappings and
 RSS and rejects writable executable mappings. Run `cargo test -p phera-cli --test jit --test serve jit` with
 `PHERA_PHP` pointing to PHP 8.5 for CLI differential and snapshot tests.
-On Linux, run `crates/jit/tests/guards.sh /path/to/phera` with the same
-PHP oracle. It compares a plain CLI run with JIT disabled, a warm JIT run
-and a Cranelift package with runtime compilation disabled. It also checks
-the traces for actual native exits in each mode.
-Run `crates/jit/tests/append.sh /path/to/phera` for range appends,
-constructor and closure entry, copy-on-write and saturated array keys.
-Run `crates/jit/tests/methods.sh /path/to/phera` to check method dispatch
-and PHP output for both package modes, the JIT and the interpreter.
+On Linux, run `crates/jit/tests/programs.sh /path/to/phera` with the same
+PHP oracle. It compares programs on range appends, property reads, method
+dispatch, array walks, copy-on-write and more in seven ways: PHP, the
+interpreter, a JIT run, and a package of both modes with and without its
+native code. It also checks the traces for loops that ran natively.
 These tests check the argument above empirically. They cannot prove the
 correctness of the native code generator or operating system.
 

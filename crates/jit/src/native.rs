@@ -147,7 +147,7 @@ impl Native {
         }
         if plan.needs_method_leaf() {
             let mut method = module.make_context();
-            method.func.signature = leaf::method_signature(plan.layout.projection.is_some());
+            method.func.signature = leaf::method_signature();
             let id = module
                 .declare_anonymous_function(&method.func.signature)
                 .ok()?;

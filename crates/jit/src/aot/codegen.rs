@@ -88,11 +88,7 @@ impl Emitter for Cranelift {
             })
             .collect();
         if plan.needs_method_leaf() {
-            calls.push(local(
-                &mut entry.func,
-                count,
-                leaf::method_signature(plan.layout.projection.is_some()),
-            ));
+            calls.push(local(&mut entry.func, count, leaf::method_signature()));
             count += 1;
         }
         if lower::emit(
@@ -124,7 +120,7 @@ impl Emitter for Cranelift {
         }
         if plan.needs_method_leaf() {
             let mut cx = Context::new();
-            cx.func.signature = leaf::method_signature(plan.layout.projection.is_some());
+            cx.func.signature = leaf::method_signature();
             leaf::method_body(&mut cx.func, isa.frontend_config());
             append(isa, &mut *text, cx)?;
         }

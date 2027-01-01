@@ -13,7 +13,6 @@ struct Site {
     body: u16, // one-based dense index, zero while warming
     heat: u8,
     recent: bool,
-    expression: bool,
     misses: u8,
 }
 
@@ -33,7 +32,6 @@ impl Site {
 #[derive(Clone, Copy, Default)]
 pub struct Dispatch {
     site: Option<u16>,
-    pub expression: bool,
 }
 
 impl Dispatch {
@@ -51,7 +49,6 @@ impl Dispatch {
                 let index = cache.probe(code, ip)?;
                 Some(Self {
                     site: Some(index as u16),
-                    expression: cache.sites[index].expression,
                 })
             })
             .ok()?
@@ -225,7 +222,6 @@ impl Cache {
                 continue;
             }
             victim.heat = 0;
-            victim.expression = false;
             victim.misses = 0;
             let old = self.take(self.hand);
             // Advance even if no entry needed a second chance. Otherwise
@@ -252,7 +248,6 @@ impl Cache {
         self.bytes += bytes;
         let site = &mut self.sites[body.site];
         site.body = self.bodies.len() as u16 + 1;
-        site.expression = body.layout.expression.is_some();
         site.heat = site.threshold();
         self.bodies.push(body);
         self.bodies.last()
@@ -292,7 +287,6 @@ mod tests {
             Dispatch::default(),
             Request {
                 loops: None,
-                function: None,
                 code,
                 ip: 0,
                 slots: &slots,
@@ -303,7 +297,6 @@ mod tests {
                 snapshot: None,
             },
             |_, _, _| None,
-            |_| None,
             |_| None,
         )?;
         let Value::Int(n) = result.window.value(1)? else {
@@ -391,7 +384,6 @@ mod tests {
         assert_eq!(execute(&mut cache, &a), Some(101));
         let stale = Dispatch {
             site: Some(cache.probe(&b, 0).unwrap() as u16),
-            expression: false,
         };
         warm(&mut cache, &c, 3);
         assert_eq!(cache.bodies.len(), 2);
