@@ -239,6 +239,13 @@ impl WebWorker {
             .or_else(|| self.prefix.lookup(script))
             .map(|snapshot| snapshot.fork())
     }
+
+    /// How many requests this worker observed, to find out how far a script
+    /// does the same in every request. For tests: such a request is slow.
+    #[doc(hidden)]
+    pub fn observed_requests(&self) -> usize {
+        self.prefix.observations()
+    }
 }
 
 /// What a command-line script did.

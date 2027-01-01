@@ -32,9 +32,13 @@ fn site_with(code: &str, ini: &[(&str, &str)]) -> (tempfile::TempDir, WebWorker)
 }
 
 async fn answer(worker: &WebWorker, root: &Path, n: u32) -> String {
+    answer_of(worker, root, "index.php", n).await
+}
+
+async fn answer_of(worker: &WebWorker, root: &Path, script: &str, n: u32) -> String {
     let response = worker
         .handle_request(
-            &root.join("index.php"),
+            &root.join(script),
             root,
             HttpRequest {
                 method: "POST".into(),
@@ -1012,4 +1016,134 @@ async fn functions_of_a_fork_read_their_own_superglobals() {
     verify(1).await;
     drop(checkpoint(&worker, root));
     futures_util::future::join_all((2..34).map(verify)).await;
+}
+
+/// A loop that would be observed for a long time, as it does the same in
+/// every request, and an answer that is the request's own.
+const LONG_LOOP: &str = "$sum = 0; for ($i = 0; $i < 3000; $i++) { $sum += $i % 7; }
+     echo $sum, ' ', $_GET['q'];";
+
+fn loop_answer(n: u32) -> String {
+    format!("{} {n}", (0..3000).map(|i| i % 7).sum::<u32>())
+}
+
+/// Each script keeps its checkpoint while others are requested in between.
+#[tokio::test]
+async fn scripts_in_turn_are_observed_once_each() {
+    let (dir, worker) = site(LONG_LOOP);
+    let root = dir.path();
+    let code = std::fs::read_to_string(root.join("index.php")).unwrap();
+    std::fs::write(root.join("other.php"), format!("{code} echo ' other';")).unwrap();
+    for n in 1..=20 {
+        assert_eq!(answer(&worker, root, n).await, loop_answer(n));
+        let other = answer_of(&worker, root, "other.php", n).await;
+        assert_eq!(other, format!("{} other", loop_answer(n)));
+    }
+    assert_eq!(worker.observed_requests(), 2);
+    for script in ["index.php", "other.php"] {
+        assert!(
+            worker.fork_snapshot(&root.join(script)).is_some(),
+            "{script}"
+        );
+    }
+}
+
+/// With more scripts in turn than a worker keeps checkpoints of, and than it
+/// remembers, they are not observed again and again either.
+#[tokio::test]
+async fn too_many_scripts_in_turn_are_observed_less_and_less() {
+    for (scripts, rounds, most) in [(20, 30, 20 * 6), (100, 4, 100)] {
+        let (dir, worker) = site(LONG_LOOP);
+        let root = dir.path();
+        let code = std::fs::read_to_string(root.join("index.php")).unwrap();
+        for script in 0..scripts {
+            std::fs::write(root.join(format!("s{script}.php")), &code).unwrap();
+        }
+        for n in 1..=rounds {
+            for script in 0..scripts {
+                let got = answer_of(&worker, root, &format!("s{script}.php"), n).await;
+                assert_eq!(got, loop_answer(n));
+            }
+        }
+        let observed = worker.observed_requests();
+        assert!(observed <= most, "{scripts} scripts: {observed}");
+    }
+}
+
+/// A file that the script asks for comes and goes: the checkpoint is never
+/// right for the next request. The first losses are tried again at once: they
+/// can be edits.
+#[tokio::test]
+async fn a_checkpoint_that_is_always_lost_is_made_less_and_less_often() {
+    let (dir, worker) = site(&format!(
+        "$there = file_exists(__DIR__.'/flag'); {LONG_LOOP} echo json_encode($there);"
+    ));
+    let root = dir.path();
+    let mut observed = Vec::new();
+    for n in 1..=100 {
+        if n % 2 == 0 {
+            std::fs::write(root.join("flag"), "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(root.join("flag"));
+        }
+        let before = worker.observed_requests();
+        let answer = answer(&worker, root, n).await;
+        assert_eq!(answer, format!("{}{}", loop_answer(n), n % 2 == 0));
+        if worker.observed_requests() != before {
+            observed.push(n);
+        }
+    }
+    assert_eq!(observed, [1, 2, 3, 4, 6, 10, 18, 34, 66]);
+    // Now the file stays, and the script gets its checkpoint after all.
+    for n in 101..=300 {
+        answer(&worker, root, n).await;
+    }
+    assert!(worker.fork_snapshot(&root.join("index.php")).is_some());
+}
+
+/// The observation of a long loop ends in the middle of it. A request goes on
+/// from there, in the interpreter or in compiled code.
+#[tokio::test]
+async fn a_checkpoint_in_the_middle_of_a_loop_goes_on_with_it() {
+    let (dir, worker) = site(
+        "$list = []; $sum = 0;
+         for ($i = 0; $i < 60000; $i++) { $sum += $i % 7; if ($i % 20000 === 7) { $list[] = [$i, $sum]; } }
+         foreach ($list as $key => $pair) { $list[$key][] = $_GET['q']; }
+         echo $i, ' ', $sum, ' ', json_encode($list);",
+    );
+    let root = dir.path();
+    let sum = |rounds: u32| (0..rounds).map(|i| i % 7).sum::<u32>();
+    for n in 1..=5 {
+        let list: Vec<String> = [7, 20007, 40007]
+            .map(|i| format!("[{i},{},\"{n}\"]", sum(i + 1)))
+            .into();
+        let expected = format!("60000 {} [{}]", sum(60000), list.join(","));
+        assert_eq!(answer(&worker, root, n).await, expected);
+    }
+    assert_eq!(worker.observed_requests(), 1);
+    assert!(worker.fork_snapshot(&root.join("index.php")).is_some());
+}
+
+/// An array that holds itself is freed with the request that started from the
+/// checkpoint, and with the checkpoint.
+#[tokio::test]
+async fn arrays_that_hold_themselves_end_with_their_request() {
+    let (dir, worker) = site(
+        "(function () { global $d; $d = ['list' => [1, 2]]; $d['self'] = &$d; })();
+         require __DIR__.'/marker.php'; echo count($GLOBALS['d']['self']['self']), $_GET['q'];",
+    );
+    let root = dir.path();
+    std::fs::write(root.join("marker.php"), "<?php").unwrap();
+    assert_eq!(answer(&worker, root, 1).await, "21");
+    assert_eq!(answer(&worker, root, 2).await, "22");
+    assert!(includes_marker(&worker, root));
+    let fork = checkpoint(&worker, root);
+    let Some(phera_value::Value::Array(array)) = fork.global("d") else {
+        panic!("no array in the checkpoint");
+    };
+    let held = phera_value::Shared::downgrade(&array);
+    drop(array);
+    assert_ne!(held.strong_count(), 0);
+    drop(fork);
+    assert_eq!(held.strong_count(), 0);
 }

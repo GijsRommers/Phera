@@ -404,6 +404,72 @@ fn a_long_computation_lets_other_requests_through() {
     });
 }
 
+/// The first request of a script is observed, which makes each step of it
+/// slower. It still shares the thread: a quick request need not wait until
+/// the observation ends, here with the loop.
+#[test]
+fn an_observed_loop_lets_other_requests_through() {
+    let in_a_loop = "for ($i = 0; $i < 24000; $i++) { $s += $i % 7; }";
+    // Each callback runs in an interpreter loop of its own.
+    let in_callbacks = "for ($i = 0; $i < 6000; $i++) { $list[] = $i; }
+        $s = array_reduce($list, function ($s, $i) {
+            $a = $i % 7; $b = $a * 2; $c = $b + $a; $d = $c - $b; $e = $d * 4; $f = $d * 3;
+            return $s + $e - $f;
+        }, 0);";
+    for (jit, rounds, code) in [
+        ("0", 24000, in_a_loop),
+        ("1", 24000, in_a_loop),
+        ("0", 6000, in_callbacks),
+        ("1", 6000, in_callbacks),
+    ] {
+        observed_script_lets_others_through(jit, rounds, code);
+    }
+}
+
+fn observed_script_lets_others_through(jit: &str, rounds: u32, code: &str) {
+    use std::time::{Duration, Instant};
+
+    let code = format!("<?php $s = 0; {code} echo $s;");
+    let names: Vec<String> = (0..7).map(|n| format!("loop{n}.php")).collect();
+    let mut files: Vec<_> = names.iter().map(|name| (&**name, &*code)).collect();
+    files.push(("quick.php", "<?php echo 'quick';"));
+    let served = &Served::start_with_env(
+        "observed-loop",
+        1,
+        &files,
+        ".",
+        &[],
+        Stdio::inherit(),
+        &[("PHERA_JIT", jit)],
+    );
+    // So that it is not observed itself beside the loops.
+    for _ in 0..3 {
+        served.get("/quick.php");
+    }
+    let sum: u32 = (0..rounds).map(|i| i % 7).sum();
+    let (mut waited, mut ran) = (Duration::ZERO, Duration::ZERO);
+    for name in &names {
+        std::thread::scope(|scope| {
+            let started = Instant::now();
+            let slow = scope.spawn(move || (served.get(&format!("/{name}")), started.elapsed()));
+            let mut longest = Duration::ZERO;
+            while !slow.is_finished() {
+                let asked = Instant::now();
+                assert_eq!(served.get("/quick.php"), (200, "quick".to_string()));
+                longest = longest.max(asked.elapsed());
+            }
+            waited += longest;
+            let (answer, took) = slow.join().expect("slow client");
+            assert_eq!(answer, (200, sum.to_string()));
+            ran += took;
+        });
+    }
+    assert!(
+        waited * 4 < ran * 3,
+        "JIT {jit}, {code}: quick requests waited {waited:?}, the loops took {ran:?}"
+    );
+}
+
 /// Three findings of the security test of the server, each fixed and kept
 /// fixed here.
 #[test]
