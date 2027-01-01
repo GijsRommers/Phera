@@ -23,11 +23,15 @@
 //! anything a PHP program can observe: the VM may still decide on the async
 //! handler after them.
 //!
+//! A loop can also ask for methods of objects it meets on the way
+//! ([`LoopStep::CallMethod`], `json_encode` of a `JsonSerializable`). It may
+//! have no callbacks at all.
+//!
 //! [`Registry::function_with_callback_loop`]: crate::Registry::function_with_callback_loop
 
-use phera_value::Value;
+use phera_value::{Object, Shared, Value};
 
-use crate::{Context, NativeResult};
+use crate::{Context, NativeResult, PropertyViewRequest};
 
 /// Reads a call's arguments and, when the loop can take the call, returns
 /// the loop, not yet started. `None` leaves the call to the async handler.
@@ -40,11 +44,21 @@ pub enum LoopStep {
     /// [`CallbackLoop::callbacks`]) with `argument`, then
     /// [`CallbackLoop::resume`] with what it returns.
     Call { callback: usize, argument: Value },
+    /// Call this public method of `object` without arguments, then
+    /// [`CallbackLoop::resume`] with what it returns.
+    CallMethod {
+        object: Shared<Object>,
+        method: &'static str,
+    },
     /// Convert this value to a string the way PHP does, which may run its
     /// `__toString()`, then [`CallbackLoop::resume`] with the string as a
     /// `Value::String`. The VM asks this only for objects; a loop converts
     /// other values itself.
     Stringify(Value),
+    /// The properties of an object whose hooks or initializer have to run.
+    /// The loop ends here: the request's continuation does the rest of the
+    /// built-in, as it does for the async handler.
+    View(PropertyViewRequest),
     /// The built-in returns this.
     Done(NativeResult),
 }

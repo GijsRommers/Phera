@@ -118,6 +118,12 @@ async fn drive(context: &mut dyn Context, mut replacement: impl CallbackLoop) ->
                     .await
             }
             LoopStep::Stringify(value) => context.stringify(&value).await.map(Value::String),
+            LoopStep::CallMethod { object, method } => {
+                context
+                    .call_protocol_method(object, method, Vec::new())
+                    .await
+            }
+            LoopStep::View(request) => Err(request.suspend()),
         };
         step = match returned {
             Ok(value) => replacement.resume(context, value),

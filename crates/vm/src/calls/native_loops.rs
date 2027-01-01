@@ -138,12 +138,23 @@ pub(super) struct ExtensionLoop {
     /// Its state; `None` only while its step runs.
     pub(super) state: Option<Box<dyn phera_extension_api::CallbackLoop>>,
     /// Its callbacks, resolved, by the numbers its steps give them, and
-    /// the number of the one in the native loop's `callee`.
+    /// the number of the one in the native loop's `callee`. `None` when
+    /// that is a method it asked for by name.
     pub(super) callees: Vec<Callee>,
-    pub(super) current: usize,
-    /// What it asked to have converted to a string (`LoopStep::Stringify`):
-    /// an object, whose `__toString()` runs with the pending callbacks.
-    pub(super) wants_string: Option<Value>,
+    pub(super) current: Option<usize>,
+    /// What it asked for that the pending callbacks have to do.
+    pub(super) wants: Option<Wanted>,
+}
+
+/// What an extension's built-in waits for.
+pub(super) enum Wanted {
+    /// This object as a string (`LoopStep::Stringify`).
+    Text(Value),
+    /// The result of a method that does not run as an ordinary frame: a
+    /// generator, or one that is nested too deep.
+    Method(Box<Callee>),
+    /// The rest of the built-in (`LoopStep::View`).
+    View(Box<phera_extension_api::PropertyViewRequest>),
 }
 
 impl NativeLoop {

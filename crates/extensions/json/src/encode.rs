@@ -25,12 +25,16 @@ use phera_extension_api::{
 use std::cell::RefCell;
 
 mod object;
+pub(crate) mod stepped;
 mod traversal;
 
 use traversal::{Container, Key, Owner, Stack, Work};
 
 const SYNC_MAX_DEPTH: usize = 8;
 const SYNC_MAX_INSPECTED: usize = 256;
+/// The same for an array inside a value that holds objects. Small: every
+/// level of nested arrays looks again at what is below it.
+const INNER_MAX_INSPECTED: usize = 32;
 
 struct Encoder {
     flags: EncodeFlags,
@@ -115,6 +119,12 @@ fn can_encode_array(array: &PhpArray, depth: usize, remaining: &mut usize) -> bo
         .all(|item| can_encode_sync_value(item, depth + 1, remaining))
 }
 
+/// Whether `array` is small and holds no objects or references.
+fn is_plain(array: &PhpArray) -> bool {
+    let mut remaining = INNER_MAX_INSPECTED;
+    can_encode_array(array, 0, &mut remaining)
+}
+
 pub fn json_encode_array(array: &PhpArray) -> Option<Result<Vec<u8>, Error>> {
     let mut remaining = SYNC_MAX_INSPECTED;
     can_encode_array(array, 0, &mut remaining).then(|| encode_checked_array(array))
@@ -167,16 +177,7 @@ fn initial_capacity(value: Option<&Value>) -> usize {
 async fn complete_encoding(context: &mut dyn Context, mut encoder: Encoder) -> NativeResult {
     while let Some((object, level)) = encoder.advance() {
         match encoder.object(context, object, level).await {
-            Ok(Some(view)) => {
-                return Err(PropertyViewRequest {
-                    object: view.object.clone(),
-                    purpose: PropertyPurpose::Json,
-                    function: "json_encode",
-                    arguments: encoder.arguments.clone(),
-                    continuation: Box::new(PendingEncoding { encoder, view }),
-                }
-                .suspend());
-            }
+            Ok(Some(view)) => return Err(encoder.view_request(view).suspend()),
             Ok(None) => {}
             Err(exception) => {
                 encoder.record_exception(context);
@@ -206,6 +207,21 @@ impl Encoder {
             halted: false,
             work: Stack::default(),
             arguments: Vec::new(),
+        }
+    }
+
+    /// Asks the runtime for the properties of an object whose hooks or
+    /// initializer have to run, and goes on with them.
+    fn view_request(self, view: EncodingView) -> PropertyViewRequest {
+        PropertyViewRequest {
+            object: view.object.clone(),
+            purpose: PropertyPurpose::Json,
+            function: "json_encode",
+            arguments: self.arguments.clone(),
+            continuation: Box::new(PendingEncoding {
+                encoder: self,
+                view,
+            }),
         }
     }
 
@@ -262,6 +278,9 @@ impl Encoder {
                                     suspended = Some((child, level));
                                     break;
                                 }
+                                Value::Array(array) if is_plain(array) => {
+                                    self.encode_array_borrowed(array, level);
+                                }
                                 Value::Array(array) => {
                                     let array = array.clone();
                                     self.work.push(Work::Container(container));
@@ -309,8 +328,10 @@ impl Encoder {
         }
     }
 
+    /// Writes an array without objects or references, which needs no place
+    /// on the stack of work: nothing in it runs PHP code or leads back to
+    /// it. `can_encode_array` limits how deep this goes.
     fn encode_array_borrowed(&mut self, array: &PhpArray, depth: usize) {
-        debug_assert!(depth < SYNC_MAX_DEPTH);
         let object = !array.is_list() || self.flags.force_object;
         let entry_level = depth + 1;
         self.output.push(if object { b'{' } else { b'[' });
@@ -435,6 +456,7 @@ impl Encoder {
     fn value(&mut self, value: &Value, level: usize) {
         match value {
             Value::Reference(reference) => self.reference(reference, level),
+            Value::Array(array) if is_plain(array) => self.encode_array_borrowed(array, level),
             Value::Array(array) => {
                 let object = !array.is_list() || self.flags.force_object;
                 self.container(Owner::Array(array.clone()), object, level);
