@@ -1701,6 +1701,20 @@ impl CodeTable {
         }
     }
 
+    /// Whether Tier 2 has the result of the loop of `function` at the bytecode
+    /// `ip` without going round. False if it has not looked at it yet.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn counts_at_once(&self, function: FunctionIndex, ip: usize) -> bool {
+        match self.fast_tier.borrow().get(function.index()) {
+            Some(crate::fast_tier::FastEntry::Compiled(fast)) => fast.counts_at_once(ip),
+            _ => false,
+        }
+    }
+
     /// Lazily compile a newly reached Tier-2 callee (e.g. a cross-unit method
     /// or constructor) without requiring it to contain its own hot loop.
     #[cold]

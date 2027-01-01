@@ -1,5 +1,6 @@
 use phera_bytecode::{
-    BinaryOp, CallResult, FunctionId, Instruction as I, MethodSite, MethodSiteId, NameId, Target,
+    BinaryOp, CallResult, FunctionId, Instruction as I, MethodSite, MethodSiteId, NameId, SymbolId,
+    Target,
 };
 
 use super::*;
@@ -11,6 +12,8 @@ struct Vm {
     /// Which function each number in a call reaches.
     reaches: Vec<u32>,
     frames_left: usize,
+    /// What a function called in a namespace turned out to be.
+    built_in: bool,
 }
 
 impl Host for Vm {
@@ -58,6 +61,12 @@ impl Host for Vm {
     }
     fn next_ids(&self, _: &mut [u64]) -> bool {
         false
+    }
+    fn only_counts(&self, _: usize) -> bool {
+        false
+    }
+    fn means_builtin(&self, _: u32, _: usize) -> bool {
+        self.built_in
     }
     fn takes(&self, _: u32, _: Option<usize>, _: ClassOf<'_>, _: Option<ClassOf<'_>>) -> bool {
         false
@@ -141,6 +150,7 @@ fn vm(sum: Value, n: i64) -> Vm {
         ],
         reaches: vec![1, 2],
         frames_left: 1,
+        built_in: true,
     }
 }
 
@@ -385,4 +395,24 @@ fn a_loop_without_calls_is_taken_too() {
     assert!(!calculates(&nested, 1) && calculates(&nested, 2));
     let calls = self::vm(Value::Int(0), 100);
     assert!(!calculates(&calls.functions[0], 1));
+}
+
+/// A request can define the function that the one before it did not have.
+#[test]
+fn a_function_in_a_namespace_has_to_mean_the_same_at_each_entry() {
+    let mut vm = vm(Value::Int(0), 100);
+    let mut code = vm.functions[0].instructions.to_vec();
+    let guard = I::GuardBuiltin {
+        function: SymbolId(0),
+        call: Target(2),
+    };
+    code.splice(1..1, [guard]);
+    vm.functions[0].instructions = code.into();
+    vm.built_in = false;
+    assert!(build(&vm, 1, true, false).is_none());
+    vm.built_in = true;
+    let (found, native) = build(&vm, 1, true, false).unwrap();
+    assert!(found.run(&native, &vm, 1, 1000).is_some());
+    vm.built_in = false;
+    assert!(found.run(&native, &vm, 1, 1000).is_none());
 }

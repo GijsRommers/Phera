@@ -10,6 +10,7 @@ use phera_value::{Object, Shared, Value};
 use std::rc::Rc;
 
 use super::super::{CallKind, Machine, Position};
+use crate::builtin_guards::Resolution;
 use crate::classes::MethodBody;
 use crate::classes::class::{Class, ClassOrigin};
 use crate::code_table::FunctionIndex;
@@ -192,6 +193,22 @@ impl Host for LoopHost<'_, '_> {
 
     fn next_ids(&self, ids: &mut [u64]) -> bool {
         self.machine.classes.next_ids(ids)
+    }
+
+    fn means_builtin(&self, function: u32, ip: usize) -> bool {
+        let code = self.machine.code;
+        let function = FunctionIndex(function);
+        // A site is known by the instruction after it.
+        code.facts(function).builtin_bound(ip + 1)
+            || matches!(
+                code.builtin_resolution(function, ip + 1),
+                Some(Resolution::Builtin)
+            )
+    }
+
+    fn only_counts(&self, ip: usize) -> bool {
+        let function = self.position.frame.function;
+        self.machine.code.counts_at_once(function, ip)
     }
 
     fn takes(

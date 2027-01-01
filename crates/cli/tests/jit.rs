@@ -338,6 +338,40 @@ fn loops_over_numbers_agree_with_php() {
     );
 }
 
+/// Strings that were there before a loop are passed on, compared and measured.
+#[test]
+fn native_loops_use_strings() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/strings.php"
+        ),
+        &[
+            "App\\acrossFirst",
+            "App\\acrossSecond",
+            "App\\both_ways",
+            "App\\bound",
+            "App\\carried",
+            "App\\casts",
+            "App\\kept_by",
+            "App\\last_one",
+            "App\\later",
+            "App\\lengths",
+            "App\\loose",
+            "App\\maybe",
+            "App\\modes",
+            "App\\same",
+            "App\\states",
+            "App\\swapped",
+            "App\\thrown",
+            "App\\tokens",
+            "App\\truth",
+            "App\\types",
+            "App\\ways",
+        ],
+    );
+}
+
 /// An integer becomes a float with and without `strict_types`. Everything else
 /// that the two modes do differently is left to the VM.
 #[test]
@@ -349,6 +383,33 @@ fn loops_that_call_into_a_file_with_other_strictness_agree_with_php() {
         ),
         &["strict_loop", "weak_loop", "weak_result"],
     );
+}
+
+/// Tier 2 has the end of such a loop without going round, which no native code
+/// can beat.
+#[test]
+fn a_loop_that_only_counts_stays_out_of_native_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("counts.php");
+    std::fs::write(
+        &file,
+        r#"<?php
+function nothing($a) {}
+function passes() { for ($i = 0; $i < 300000; $i++) nothing("text"); return $i; }
+function measures() { for ($i = 0; $i < 300000; $i++) strlen("text"); return $i; }
+echo passes(), " ", measures(), "\n";
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_phera"))
+        .env("PHERA_JIT", "1")
+        .env("PHERA_JIT_TRACE", "1")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.stdout, b"300000 300000\n", "{log}");
+    assert!(!log.contains("jit compile loop"), "{log}");
 }
 
 fn native_loops_agree_with_php(file: &str, native: &[&str]) {

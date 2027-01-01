@@ -17,6 +17,7 @@ use phera_value::Value;
 
 use super::super::native::LoopCode;
 use super::temporaries::read_later;
+use super::text::Ask;
 use super::*;
 
 /// A value and what is known about it. Kinds without a word have none.
@@ -164,6 +165,8 @@ struct Walk<'h, 'c> {
     before: Vec<(Variable, Variable)>,
     made: Words,
     made_before: Words,
+    /// Where the words of the loop are, see [`WORDS`].
+    words: Word,
     budget: Variable,
     later: Variable,
     head: Block,
@@ -191,6 +194,11 @@ struct Walk<'h, 'c> {
     goes_round: bool,
     /// What is left to the VM.
     refusals: Vec<String>,
+    /// Where the first way to arrive goes to the VM, and a later one decides
+    /// about the kinds.
+    second_ways: Vec<usize>,
+    /// Where two ways did not agree.
+    differs: Vec<usize>,
 }
 
 /// What a walk found out.
@@ -198,6 +206,8 @@ struct Walked {
     found: Loop,
     carried_on: Option<Vec<Carry>>,
     refusals: Vec<String>,
+    /// As in [`Walk::differs`].
+    differs: Vec<usize>,
 }
 
 /// How often a loop is walked to find out what is alive between two rounds.
@@ -342,7 +352,7 @@ pub(in super::super) fn build(
     trace: bool,
 ) -> Option<(Loop, LoopCode)> {
     let (_, body) = host.running();
-    if usize::from(body.registers) > REGISTERS {
+    if usize::from(body.registers) > REGISTERS || host.only_counts(ip) {
         return None;
     }
     let end = end_of(body, ip)?;
@@ -358,13 +368,22 @@ pub(in super::super) fn build(
     // Each walk finds what is alive at the end of a round. The next one starts
     // with that, until nothing changes.
     let mut carry = Vec::new();
+    let mut second_ways: Vec<usize> = Vec::new();
+    let mut held = false;
     let mut plan = None;
-    for turn in 0..WALKS {
+    for _ in 0..WALKS {
         let mut scratch = Clif::with_name_signature(
             UserFuncName::default(),
             LoopCode::signature(CallConv::SystemV),
         );
-        let walked = walk(host, &mut scratch, None, (ip, end), None, &carry)?;
+        let walked = walk(
+            host,
+            &mut scratch,
+            None,
+            (ip, end),
+            None,
+            (&carry, &second_ways),
+        )?;
         let done = match &walked.carried_on {
             None => true,
             Some(carried_on) => *carried_on == carry,
@@ -374,9 +393,14 @@ pub(in super::super) fn build(
                 eprintln!("jit loop @{ip} leaves {refusal}");
             }
         }
-        // No way round it, all paths end in the VM.
-        let carried_on = walked.carried_on?;
-        if turn == 0 && walked.found.makes {
+        let Some(carried_on) = walked.carried_on else {
+            // No way round it, all paths end in the VM. Where two of them did
+            // not agree, the other one may go on.
+            let mut differs = walked.differs.into_iter();
+            second_ways.push(differs.find(|target| !second_ways.contains(target))?);
+            continue;
+        };
+        if !std::mem::replace(&mut held, true) && walked.found.makes {
             carry = held_only_here(host, usize::from(body.registers), walked.found.writes);
             if !carry.is_empty() {
                 continue;
@@ -401,7 +425,14 @@ pub(in super::super) fn build(
     }
     let mut found = None;
     let native = LoopCode::compile(|clif, config| {
-        let walked = walk(host, clif, Some(config), (ip, end), Some(plan), &carry)?;
+        let walked = walk(
+            host,
+            clif,
+            Some(config),
+            (ip, end),
+            Some(plan),
+            (&carry, &second_ways),
+        )?;
         found = Some(walked.found);
         Some(())
     })?;
@@ -414,7 +445,7 @@ fn walk(
     config: Option<TargetFrontendConfig>,
     (start, end): (usize, usize),
     planned: Option<Loop>,
-    carry: &[Carry],
+    (carry, second_ways): (&[Carry], &[usize]),
 ) -> Option<Walked> {
     let (function, body) = host.running();
     let mut context = FunctionBuilderContext::new();
@@ -453,7 +484,7 @@ fn walk(
     };
     let mut load = |kind: Kind, (int, float): (Variable, Variable), at: usize| {
         let (ty, variable) = match kind {
-            Kind::Bool | Kind::Int => (I64, int),
+            Kind::Bool | Kind::Int | Kind::Text => (I64, int),
             Kind::Float => (F64, float),
             _ => return,
         };
@@ -510,6 +541,7 @@ fn walk(
         before,
         made,
         made_before,
+        words,
         budget,
         later,
         head,
@@ -543,6 +575,8 @@ fn walk(
         instructions: 0,
         goes_round: false,
         refusals: Vec::new(),
+        second_ways: second_ways.to_vec(),
+        differs: Vec::new(),
     };
     let this = walk.object(Source::This).map(Kind::Object);
     let frame = Frame {
@@ -658,7 +692,16 @@ impl<'h> Walk<'h, '_> {
         match joins.get_mut(target - start) {
             None => self.leave(target),
             Some(Some(join)) => self.jump_to(join, target, frame.depth),
-            Some(join @ None) => *join = Some(self.join()),
+            Some(join @ None) => {
+                let first = self.second_ways.iter().position(|&at| at == target);
+                match first.filter(|_| frame.depth == 0) {
+                    Some(first) => {
+                        self.second_ways.swap_remove(first);
+                        self.leave(target);
+                    }
+                    None => *join = Some(self.join()),
+                }
+            }
         }
         Some(())
     }
@@ -692,6 +735,9 @@ impl<'h> Walk<'h, '_> {
             Err(differs) => {
                 self.refusals
                     .push(format!("one of two ways to @{target}: {differs}"));
+                if depth == 0 {
+                    self.differs.push(target);
+                }
                 self.leave(target);
             }
         }
@@ -1060,7 +1106,7 @@ impl<'h> Walk<'h, '_> {
         Ok(Known {
             kind,
             word: match kind {
-                Kind::Bool | Kind::Int => Some(self.b.use_var(int)),
+                Kind::Bool | Kind::Int | Kind::Text => Some(self.b.use_var(int)),
                 Kind::Float => Some(self.b.use_var(float)),
                 Kind::Other => return Err(Refused::Here),
                 _ => None,
@@ -1173,6 +1219,53 @@ impl<'h> Walk<'h, '_> {
         })
     }
 
+    fn constant_of(&mut self, frame: &Frame<'h>, constant: ConstId) -> Answer<Known> {
+        let value = self.host.constant(frame.function, constant);
+        let value = value.ok_or(Refused::Here)?;
+        if Kind::of(Some(value)) != Kind::Text {
+            return self.literal(value);
+        }
+        let same = |proof: &Proof| match *proof {
+            Proof::Text {
+                function,
+                constant: other,
+            } => Some(other == constant && self.functions[usize::from(function)] == frame.function),
+            _ => None,
+        };
+        let mut texts = self.found.proofs.iter().filter_map(same);
+        let number = match texts.clone().position(|same| same) {
+            Some(number) => number,
+            None => {
+                let number = texts.by_ref().count();
+                if number == TEXTS {
+                    return Err(Refused::Here);
+                }
+                self.found.proofs.push(Proof::Text {
+                    function: frame.index,
+                    constant,
+                });
+                number
+            }
+        };
+        let at = text_word(number) as i32 * 8;
+        let word = self.b.ins().load(I64, MemFlagsData::new(), self.words, at);
+        Ok(Known {
+            kind: Kind::Text,
+            word: Some(word),
+        })
+    }
+
+    fn ask<const N: usize>(&mut self, ask: Ask, texts: [Known; N]) -> Answer<Word> {
+        let mut words = [self.words; N];
+        for (word, text) in words.iter_mut().zip(texts) {
+            *word = text
+                .word
+                .filter(|_| text.kind == Kind::Text)
+                .ok_or(Refused::Here)?;
+        }
+        Ok(ask.emit(&mut self.b, words))
+    }
+
     fn float(&mut self, value: Known) -> Answer<Word> {
         let word = value.word.ok_or(Refused::Here)?;
         match value.kind {
@@ -1195,6 +1288,7 @@ impl<'h> Walk<'h, '_> {
                 let zero = self.b.ins().f64const(0.0);
                 self.b.ins().fcmp(FloatCC::NotEqual, word, zero)
             }
+            (Kind::Text, _) => self.ask(Ask::Truth, [value])?,
             _ => return Err(Refused::Here),
         };
         Ok(word)
@@ -1208,6 +1302,7 @@ impl<'h> Walk<'h, '_> {
             Kind::Bool => TypeMask::BOOL,
             Kind::Int => TypeMask::INT,
             Kind::Float => TypeMask::FLOAT,
+            Kind::Text => TypeMask::STRING,
             Kind::Object(_) | Kind::Made(_) => TypeMask::OBJECT,
             Kind::Empty | Kind::Other => return Err(Refused::Here),
         };
@@ -1276,6 +1371,11 @@ impl<'h> Walk<'h, '_> {
             ),
             _ if matches!(op, Op::Identical | Op::NotIdentical) => {
                 let same = match (a.kind, b.kind) {
+                    (Kind::Text, Kind::Text) => {
+                        let same = self.ask(Ask::Same, [a, b])?;
+                        let one = i64::from(op == Op::Identical);
+                        self.b.ins().icmp_imm_s(IntCC::Equal, same, one)
+                    }
                     (Kind::Float, Kind::Float) => {
                         let (a, b) = (self.float(a)?, self.float(b)?);
                         self.b.ins().fcmp(floats, a, b)
@@ -1307,6 +1407,17 @@ impl<'h> Walk<'h, '_> {
                 let (a, b) = (self.float(a)?, self.float(b)?);
                 self.b.ins().fcmp(floats, a, b)
             }
+            (Kind::Text, Kind::Text) => {
+                let order = self.ask(Ask::Order, [a, b])?;
+                self.b.ins().icmp_imm_s(ints, order, 0)
+            }
+            (Kind::Text, Kind::Bool) | (Kind::Bool, Kind::Text) => {
+                let (a, b) = (self.truth(a)?, self.truth(b)?);
+                let (a, b) = (self.wide(a), self.wide(b));
+                self.b.ins().icmp(ints, a, b)
+            }
+            // A number can be compared as a string, and null is the empty one.
+            (Kind::Text, _) | (_, Kind::Text) => return Err(Refused::Here),
             // One is a boolean or null: both count as booleans.
             _ => {
                 let (a, b) = (self.truth(a)?, self.truth(b)?);
@@ -1716,7 +1827,13 @@ impl<'h> Walk<'h, '_> {
         self.state.made[number] = Some(Held {
             alive: Alive {
                 class,
-                members: members.into_iter().map(|(kind, _)| kind).collect(),
+                members: members
+                    .into_iter()
+                    .map(|(kind, _)| match kind {
+                        Kind::Text => Kind::Other,
+                        kind => kind,
+                    })
+                    .collect(),
             },
             handles: 0,
         });
@@ -1861,6 +1978,7 @@ impl<'h> Walk<'h, '_> {
                 found: self.found,
                 carried_on: self.carried_on,
                 refusals: self.refusals,
+                differs: self.differs,
             });
         };
         if planned.objects != self.found.objects
@@ -1921,6 +2039,7 @@ impl<'h> Walk<'h, '_> {
             found: self.found,
             carried_on: self.carried_on,
             refusals: self.refusals,
+            differs: self.differs,
         })
     }
 }
@@ -1928,7 +2047,7 @@ impl<'h> Walk<'h, '_> {
 /// Which of the two variables of a value has its word, if it needs one.
 fn variable(kind: Kind, (int, float): (Variable, Variable)) -> Option<Variable> {
     match kind {
-        Kind::Bool | Kind::Int => Some(int),
+        Kind::Bool | Kind::Int | Kind::Text => Some(int),
         Kind::Float => Some(float),
         _ => None,
     }
@@ -1963,11 +2082,7 @@ impl<'h> Walk<'h, '_> {
                 local: dst,
                 constant,
             } => {
-                let value = self
-                    .host
-                    .constant(frame.function, constant)
-                    .ok_or(Refused::Here)?;
-                let value = self.literal(value)?;
+                let value = self.constant_of(frame, constant)?;
                 self.write(frame, dst, value);
             }
             I::Move { dst, src } | I::Assign { local: dst, src } => {
@@ -2023,7 +2138,13 @@ impl<'h> Walk<'h, '_> {
                         let truth = self.truth(value)?;
                         self.bool(truth)
                     }
-                    (CastKind::Int, Kind::Int) | (CastKind::Float, Kind::Float) => value,
+                    (CastKind::Int, Kind::Int)
+                    | (CastKind::Float, Kind::Float)
+                    | (CastKind::String, Kind::Text) => value,
+                    (CastKind::Int, Kind::Text) => Known {
+                        kind: Kind::Int,
+                        word: Some(self.ask(Ask::Integer, [value])?),
+                    },
                     (CastKind::Int, Kind::Bool) => {
                         let word = self.truth(value)?;
                         Known {
@@ -2040,16 +2161,48 @@ impl<'h> Walk<'h, '_> {
                 op: BuiltinUnary::TypeCheck(mask),
                 dst,
                 src,
+            }
+            | I::NamespacedBuiltin {
+                op: BuiltinUnary::TypeCheck(mask),
+                dst,
+                src,
             } => {
                 let own = match self.read(frame, src)?.kind {
                     Kind::Null => TypeMask::NULL,
                     Kind::Bool => TypeMask::BOOL,
                     Kind::Int => TypeMask::INT,
                     Kind::Float => TypeMask::FLOAT,
+                    Kind::Text => TypeMask::STRING,
                     _ => return refused,
                 };
                 let answer = self.constant(mask.contains(own));
                 self.write(frame, dst, answer);
+            }
+            I::BuiltinUnary {
+                op: BuiltinUnary::Strlen,
+                dst,
+                src,
+            }
+            | I::NamespacedBuiltin {
+                op: BuiltinUnary::Strlen,
+                dst,
+                src,
+            } => {
+                let text = self.read(frame, src)?;
+                let length = Known {
+                    kind: Kind::Int,
+                    word: Some(self.ask(Ask::Length, [text])?),
+                };
+                self.write(frame, dst, length);
+            }
+            I::GuardBuiltin { .. } => {
+                if !self.host.means_builtin(frame.function, ip) {
+                    return refused;
+                }
+                self.found.proofs.push(Proof::Builtin {
+                    function: frame.index,
+                    ip: ip as u16,
+                });
             }
             I::Binary { op, dst, lhs, rhs } => {
                 let (a, b) = (self.read(frame, lhs)?, self.read(frame, rhs)?);
@@ -2279,11 +2432,7 @@ impl<'h> Walk<'h, '_> {
                 self.clear(frame, src);
             }
             I::SendConst { constant } => {
-                let value = self
-                    .host
-                    .constant(frame.function, constant)
-                    .ok_or(Refused::Here)?;
-                let value = self.literal(value)?;
+                let value = self.constant_of(frame, constant)?;
                 self.send(value)?;
             }
             I::SendPath { path } => {

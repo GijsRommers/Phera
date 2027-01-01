@@ -34,12 +34,14 @@ mod build;
 mod temporaries;
 #[cfg(test)]
 mod tests;
+mod text;
 
 pub(super) use build::build;
 pub use build::calculates;
 use phera_bytecode::{Code, ConstId, Function, PathId, Reg, TypeMask};
 use phera_value::{ClassHandle, Object, Properties, Shared, Value};
 use std::rc::Rc;
+use text::{TEXTS, Texts};
 
 /// The registers of the running function that a loop may use.
 const REGISTERS: usize = 64;
@@ -55,12 +57,17 @@ const MEMBERS: usize = 8;
 /// The classes that a loop makes objects of, after those of its `OBJECTS`.
 const CLASSES: usize = OBJECTS + 8;
 /// What native code reads and writes, one word for each: the cells, the ids
-/// that come next (the last one first), and each made object with its id and
-/// its properties.
-pub(super) const WORDS: usize = CELLS + MADE + MADE * (1 + MEMBERS);
+/// that come next (the last one first), each made object with its id and its
+/// properties, and the constant strings.
+pub(super) const WORDS: usize = CELLS + MADE + MADE * (1 + MEMBERS) + TEXTS;
 
 fn id_word(object: usize) -> usize {
     CELLS + MADE + object * (1 + MEMBERS)
+}
+
+/// Where the constant string with this number is.
+fn text_word(number: usize) -> usize {
+    WORDS - TEXTS + number
 }
 const CALLS: usize = 64;
 /// How deep calls go, and how many instructions there are in all.
@@ -78,6 +85,8 @@ enum Kind {
     Bool,
     Int,
     Float,
+    /// A string, by its address in [`Texts`].
+    Text,
     /// One of the objects that were there before the loop.
     Object(u8),
     /// One that the loop has made, by its number.
@@ -94,6 +103,7 @@ impl Kind {
             Some(Value::Boolean(_)) => Self::Bool,
             Some(Value::Int(_)) => Self::Int,
             Some(Value::Double(_)) => Self::Float,
+            Some(Value::String(_) | Value::InternedStr(_)) => Self::Text,
             Some(_) => Self::Other,
         }
     }
@@ -103,6 +113,7 @@ impl Kind {
             Some(Value::Boolean(value)) => value.get().into(),
             Some(Value::Int(value)) => *value as u64,
             Some(Value::Double(value)) => value.get().to_bits(),
+            // A string gets its address when the code runs.
             _ => 0,
         }
     }
@@ -113,7 +124,6 @@ impl Kind {
 fn goes_silently(value: Option<&Value>, handles: impl Fn(&Shared<Object>) -> usize) -> bool {
     match value {
         Some(Value::Object(object)) => Shared::strong_count(object) > handles(object),
-        Some(Value::String(_) | Value::InternedStr(_)) => true,
         value => Kind::of(value) != Kind::Other,
     }
 }
@@ -205,6 +215,13 @@ pub trait Host {
     /// The ids that new objects would get, the last one first. False when
     /// ids are not given out in that order.
     fn next_ids(&self, ids: &mut [u64]) -> bool;
+    /// Whether the `GuardBuiltin` at `ip` of `function` has found that the call
+    /// means the global function. False when it has not run yet: PHP keeps what
+    /// a call means from the first time on, and native code does not tell it.
+    fn means_builtin(&self, function: u32, ip: usize) -> bool;
+    /// Whether the VM has the result of the loop at `ip` without going round:
+    /// its rounds do nothing but count.
+    fn only_counts(&self, ip: usize) -> bool;
     /// `None` for a function whose call does more than run its instructions.
     fn callee(&self, function: u32) -> Option<Callee<'_>>;
     /// What a parameter takes, `None` for one that is not simply by value.
@@ -258,6 +275,10 @@ enum Proof {
         class: u8,
         called: Option<u8>,
     },
+    /// A constant is a string. They are numbered in the order of these proofs.
+    Text { function: u8, constant: ConstId },
+    /// As in [`Host::means_builtin`].
+    Builtin { function: u8, ip: u16 },
 }
 
 /// An object that a round makes and leaves for the next one. When the loop is
@@ -272,8 +293,8 @@ struct Carried {
 #[derive(Clone, PartialEq)]
 struct Alive {
     class: u8,
-    /// `Empty` for a property without a value. One with another kind than a
-    /// number, a boolean or null still has the value it was made with.
+    /// `Empty` for a property without a value, `Other` for one that still has
+    /// the value it was made with and that the loop cannot use.
     members: Vec<Kind>,
 }
 
@@ -355,18 +376,22 @@ pub struct Survivor {
 struct Entry<'h> {
     objects: [Option<&'h Shared<Object>>; OBJECTS],
     classes: [Option<Rc<dyn ClassHandle>>; CLASSES],
+    texts: Texts,
 }
 
-/// The value of a kind with a word, or one that needs none.
-fn value_of(kind: Kind, word: u64) -> Option<Value> {
-    match kind {
-        Kind::Empty => None,
-        Kind::Null => Some(Value::Null),
-        Kind::Bool => Some(Value::Bool(word != 0)),
-        Kind::Int => Some(Value::Int(word as i64)),
-        Kind::Float => Some(Value::Float(f64::from_bits(word))),
-        Kind::Object(_) | Kind::Made(_) | Kind::Other => {
-            unreachable!("no exit has such a value")
+impl Entry<'_> {
+    /// The value of a kind with a word, or one that needs none.
+    fn value(&self, kind: Kind, word: u64) -> Option<Value> {
+        match kind {
+            Kind::Empty => None,
+            Kind::Null => Some(Value::Null),
+            Kind::Bool => Some(Value::Bool(word != 0)),
+            Kind::Int => Some(Value::Int(word as i64)),
+            Kind::Float => Some(Value::Float(f64::from_bits(word))),
+            Kind::Text => Some(self.texts.at(word)),
+            Kind::Object(_) | Kind::Made(_) | Kind::Other => {
+                unreachable!("no exit has such a value")
+            }
         }
     }
 }
@@ -390,6 +415,7 @@ impl Loop {
         }
         let mut objects: [Option<&Shared<Object>>; OBJECTS] = [None; OBJECTS];
         let mut classes: [Option<Rc<dyn ClassHandle>>; CLASSES] = [const { None }; CLASSES];
+        let mut texts = Texts::default();
         for &(source, id) in &self.objects {
             let object = host.object(source)?;
             // The same number for the same object, and only then.
@@ -406,12 +432,12 @@ impl Loop {
             }
         }
         for (at, carried) in self.carried.iter().enumerate() {
-            self.adopt(host, words, (at, carried), &mut classes)?;
+            self.adopt(host, (words, &mut texts), (at, carried), &mut classes)?;
         }
         if self.makes && !host.next_ids(&mut words[CELLS..][..MADE - self.carried.len()]) {
             return None;
         }
-        self.prove(host, &mut classes)?;
+        self.prove(host, &mut classes, &mut texts)?;
         let with =
             |cell: usize, read: &mut dyn FnMut(Option<&Value>)| match cell.checked_sub(REGISTERS) {
                 None => read(host.register(Reg(cell as u16))),
@@ -433,6 +459,9 @@ impl Loop {
             with(cell.into(), &mut |value| {
                 fits = Kind::of(value) == kind;
                 words[usize::from(cell)] = Kind::word(value);
+                if let (Kind::Text, Some(text)) = (kind, value.filter(|_| fits)) {
+                    texts.hold(cell.into(), text);
+                }
             });
             if !fits {
                 return None;
@@ -472,14 +501,18 @@ impl Loop {
                 return None;
             }
         }
-        Some(Entry { objects, classes })
+        Some(Entry {
+            objects,
+            classes,
+            texts,
+        })
     }
 
     /// Takes over an object that the VM made as one that the loop has made.
     fn adopt(
         &self,
         host: &dyn Host,
-        words: &mut [u64; WORDS],
+        (words, texts): (&mut [u64; WORDS], &mut Texts),
         (at, carried): (usize, &Carried),
         classes: &mut [Option<Rc<dyn ClassHandle>>; CLASSES],
     ) -> Option<()> {
@@ -512,10 +545,18 @@ impl Loop {
                     Some(Value::Array(array)) => Shared::strong_count(array) > 1,
                     value => goes_silently(value, |_| usize::MAX),
                 };
-                if Kind::of(value) != kind || !silent {
+                let fits = match (kind, Kind::of(value)) {
+                    // The loop leaves a string from before alone as well.
+                    (Kind::Other, Kind::Text) => true,
+                    (kind, now) => kind == now,
+                };
+                if !fits || !silent {
                     return None;
                 }
                 *word = Kind::word(value);
+                if let (Kind::Text, Some(text)) = (kind, value) {
+                    texts.hold(first + 1 + slot, text);
+                }
             }
             Some(())
         })?
@@ -525,9 +566,11 @@ impl Loop {
         &self,
         host: &dyn Host,
         classes: &mut [Option<Rc<dyn ClassHandle>>; CLASSES],
+        texts: &mut Texts,
     ) -> Option<()> {
         let mut functions = [host.running().0; CALLS + 1];
         let mut known = 0;
+        let mut constants = 0;
         let same_code = |function: u32, code: &Code| {
             Some(host.callee(function)?.body.instructions.as_ptr() == code.as_ptr())
         };
@@ -607,6 +650,19 @@ impl Loop {
                         return None;
                     }
                 }
+                Proof::Text { function, constant } => {
+                    let text = host.constant(functions[usize::from(function)], constant);
+                    if Kind::of(text) != Kind::Text {
+                        return None;
+                    }
+                    texts.hold(text_word(constants), text?);
+                    constants += 1;
+                }
+                Proof::Builtin { function, ip } => {
+                    if !host.means_builtin(functions[usize::from(function)], ip.into()) {
+                        return None;
+                    }
+                }
             }
         }
         Some(())
@@ -631,6 +687,7 @@ impl Loop {
                 ..Left::default()
             });
         }
+        entry.texts.place(&mut words);
         let result = native.invoke(&mut words, budget as u64);
         let exit = &self.exits[result as usize & 0xffff];
         let later = result & (1 << 16) != 0;
@@ -659,7 +716,7 @@ impl Loop {
                     made.as_mut()?.handles.push(handle);
                     continue;
                 }
-                kind => value_of(kind, words[cell]),
+                kind => entry.value(kind, words[cell]),
             };
             match cell.checked_sub(REGISTERS) {
                 None => left.registers.push((Reg(cell as u16), value)),
@@ -704,7 +761,7 @@ impl Loop {
                 kept,
                 members: members
                     .filter(|(_, (kind, _))| **kind != Kind::Other)
-                    .map(|(slot, (&kind, &word))| (slot as u16, value_of(kind, word)))
+                    .map(|(slot, (&kind, &word))| (slot as u16, entry.value(kind, word)))
                     .collect(),
             });
         }
