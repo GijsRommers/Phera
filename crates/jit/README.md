@@ -102,6 +102,20 @@ keeps the bytecode of its callees alive and holds no class, function number or
 address of a request. These loops are only compiled at run time. A package keeps the
 regions described above.
 
+`new` in such a loop makes no object. The body keeps the values of its
+properties and its id, for at most eight objects at a time with eight
+properties each. When the last handle goes, the id is the next one to be given
+out, as in PHP. The VM makes the objects that are still alive when the loop
+stops, in the same registers and with the same ids. An object that is alive
+between two rounds is taken over at entry, if nothing but registers holds it
+and it is no more than its declared properties. At exit it is the same object
+again, so a `WeakReference` to it still works. In both cases the class must be
+an ordinary PHP class without a destructor, hooks or magic methods: `__set`, for
+one, runs for a property that was `unset()`. The constructor must be one that
+the caller may call. The VM runs the loop when an object made in it is
+stored anywhere but in a local variable, compared with `==` or cloned, or when
+one of its properties gets a string, an array or another object.
+
 A callee is left to the VM when its call does more than run its instructions:
 attributes, references, variadics, static variables, handlers, generators and
 functions that look at their arguments. An argument, result or property value

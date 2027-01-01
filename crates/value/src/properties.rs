@@ -575,6 +575,15 @@ impl Properties {
         }
     }
 
+    /// [`crate::Object::set_slots`].
+    pub fn set_slots(&mut self, values: impl IntoIterator<Item = (u16, Option<Value>)>) {
+        for (slot, value) in values {
+            if let Some(entry) = self.slot_entry_mut_fast(slot.into()) {
+                *entry = value;
+            }
+        }
+    }
+
     #[inline(always)]
     pub fn slot_mut(&mut self, slot: usize) -> Option<&mut Value> {
         self.slots.as_mut_slice(Some(slot)).get_mut(slot)?.as_mut()

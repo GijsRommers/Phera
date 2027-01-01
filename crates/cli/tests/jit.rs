@@ -193,6 +193,81 @@ fn loops_with_several_calls_agree_with_php() {
     );
 }
 
+/// No object is made for a `new` in native code, until the loop stops. PHP sees
+/// the same ones as always, with the same numbers.
+#[test]
+fn loops_that_make_objects_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/loops-with-new.php"
+        ),
+        &[
+            "discarded",
+            "escapes",
+            "halfway",
+            "kinds",
+            "locals",
+            "many",
+            "observed",
+            "pairs",
+            "plain",
+            "static_new",
+            "vectors",
+        ],
+    );
+}
+
+/// What a class does when its objects come, go or are looked at: numbers,
+/// destructors, hooks, lazy objects, errors in the constructor, weak
+/// references and the garbage collector.
+#[test]
+fn php_sees_the_objects_of_native_loops_as_always() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/new-objects-seen-by-php.php"
+        ),
+        &[
+            "again",
+            "holes",
+            "inside_empties",
+            "inside_hidden",
+            "inside_nulled",
+            "inside_open",
+            "inside_typed",
+            "memory",
+            "numbers",
+            "open",
+            "out",
+            "refused",
+            "returned",
+            "troubled",
+            "weak",
+        ],
+    );
+}
+
+/// A loop takes over an object of the VM that misses a property. A class that
+/// wants to hear about that keeps it in the VM.
+#[test]
+fn native_loops_take_over_only_plain_objects() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/objects-taken-over.php"
+        ),
+        &[
+            "nothing_Plain",
+            "own_write_Plain",
+            "own_write_Typed",
+            "writes_Nullable",
+            "writes_Plain",
+            "writes_Typed",
+        ],
+    );
+}
+
 /// An integer becomes a float with and without `strict_types`. Everything else
 /// that the two modes do differently is left to the VM.
 #[test]

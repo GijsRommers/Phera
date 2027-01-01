@@ -1,11 +1,17 @@
 //! What native loops with calls ask the VM, and storing what they wrote.
 
-use phera_bytecode::{ConstId, Function, Instruction, PathId, Reg, TypeMask};
-use phera_jit::loops::{Callee, Caller, Host, Left, Property, Reached, Source};
+use phera_bytecode::{
+    ClassKind, ConstId, Function, Instruction, PathId, Reg, Step, TypeMask, Visibility,
+};
+use phera_jit::loops::{
+    Callee, Caller, ClassOf, Host, Left, New, Property, Reached, Source, Survivor,
+};
 use phera_value::{Object, Shared, Value};
+use std::rc::Rc;
 
 use super::super::{CallKind, Machine, Position};
-use crate::classes::class::Class;
+use crate::classes::MethodBody;
+use crate::classes::class::{Class, ClassOrigin};
 use crate::code_table::FunctionIndex;
 use crate::unit_caches::{PropSite, SiteRecord};
 
@@ -25,6 +31,54 @@ impl LoopHost<'_, '_> {
             Source::This => None,
         }
     }
+
+    /// The class that `new` names at `ip` of `caller`.
+    fn new_class(&self, caller: Caller<'_>, ip: usize) -> Option<&Rc<Class>> {
+        use phera_bytecode::name_keys::{key_self, key_static};
+        let machine = self.machine;
+        let function = FunctionIndex(caller.function);
+        let Instruction::New { class: symbol } = *machine.code.instructions(function).get(ip)?
+        else {
+            return None;
+        };
+        if let Some(class) = machine
+            .code
+            .unit_symbol_class(function, symbol, machine.classes)
+        {
+            return Some(class);
+        }
+        let key = machine.code.unit_symbol_key(function, symbol);
+        let index = if key == key_static() {
+            match caller.this {
+                Some(this) => class_of(this)?.index,
+                None if caller.running => machine.current_context()?.called_index()?,
+                None => return None,
+            }
+        } else if key == key_self() {
+            machine.code.facts(function).class()?
+        } else {
+            return None;
+        };
+        Some(machine.classes.class(index))
+    }
+}
+
+fn class_of(class: ClassOf<'_>) -> Option<&Class> {
+    class.as_any().downcast_ref()
+}
+
+/// As in [`Host::is_plain`].
+fn is_plain(class: &Class) -> bool {
+    class.origin == ClassOrigin::User
+        && class.kind == ClassKind::Class
+        && !class.is_throwable
+        && !class.has_native_layout
+        && class.magic.is_none()
+        && class.hooks.is_none()
+        && class
+            .defaults
+            .iter()
+            .all(|property| property.hooks.is_none())
 }
 
 impl Host for LoopHost<'_, '_> {
@@ -58,27 +112,29 @@ impl Host for LoopHost<'_, '_> {
         (!lazy && Shared::strong_count(object) < u32::MAX as usize / 2).then_some(object)
     }
 
-    fn target(&self, caller: Caller<'_>, ip: usize, receiver: Option<&Object>) -> Option<Reached> {
+    fn target(
+        &self,
+        caller: Caller<'_>,
+        ip: usize,
+        receiver: Option<ClassOf<'_>>,
+    ) -> Option<Reached> {
         let machine = self.machine;
+        let named = |function, method| {
+            let class = class_of(receiver?)?;
+            Machine::named_method_on(machine.code, machine.classes, function, method, class)
+        };
         let function = FunctionIndex(caller.function);
         let body = machine.code.function(function);
         let (reached, keeps_this) = match *body.instructions.get(ip)? {
             Instruction::CallMethod { site, .. } => {
                 let method = body.method_sites.get(site.index())?.method;
-                let target = machine.direct_named_method(function, method, receiver?)?;
-                (target, false)
+                (named(function, method)?, false)
             }
-            Instruction::InitMethodCall { method, .. } => {
-                let target = machine.direct_named_method(function, method, receiver?)?;
-                (target, false)
-            }
+            Instruction::InitMethodCall { method, .. } => (named(function, method)?, false),
             Instruction::InitStaticCall { .. } => {
                 machine.jit_static_target(function, ip, caller.this.is_some(), || {
                     match caller.this {
-                        Some(this) => {
-                            let class = this.class.as_any().downcast_ref::<Class>()?;
-                            Some(class.index)
-                        }
+                        Some(this) => Some(class_of(this)?.index),
                         // A callee without a frame does not say on which
                         // class it was called.
                         None if caller.running => machine.current_context()?.called_index(),
@@ -100,6 +156,69 @@ impl Host for LoopHost<'_, '_> {
             function: reached.0,
             keeps_this,
         })
+    }
+
+    fn made_by(&self, caller: Caller<'_>, ip: usize) -> Option<New<'_>> {
+        let class = self.new_class(caller, ip)?;
+        if !is_plain(class) || class.is_abstract {
+            return None;
+        }
+        let constructor = match &class.constructor {
+            None => None,
+            Some(method) => {
+                let MethodBody::User(function) = method.body else {
+                    return None;
+                };
+                let scope = |function| self.machine.code.facts(function).class();
+                let own = scope(function);
+                let visible = method.visibility == Visibility::Public
+                    || own.is_some() && own == scope(FunctionIndex(caller.function));
+                if !visible || method.is_abstract || method.is_static {
+                    return None;
+                }
+                Some(function.0)
+            }
+        };
+        Some(New {
+            class: class.clone(),
+            properties: self.machine.classes.template(class)?,
+            constructor,
+        })
+    }
+
+    fn is_plain(&self, class: ClassOf<'_>) -> bool {
+        class_of(class).is_some_and(is_plain)
+    }
+
+    fn next_ids(&self, ids: &mut [u64]) -> bool {
+        self.machine.classes.next_ids(ids)
+    }
+
+    fn takes(
+        &self,
+        function: u32,
+        parameter: Option<usize>,
+        class: ClassOf<'_>,
+        called: Option<ClassOf<'_>>,
+    ) -> bool {
+        let machine = self.machine;
+        let function = FunctionIndex(function);
+        let body = machine.code.function(function);
+        let declared = match parameter {
+            Some(at) => body.parameters.get(at).and_then(|parameter| parameter.ty),
+            None => body.return_type,
+        };
+        let (Some(declared), Some(class)) = (declared, class_of(class)) else {
+            return false;
+        };
+        crate::class_types::fast_class_type_matches_class(
+            machine.code,
+            machine.classes,
+            function,
+            declared,
+            class,
+            called.and_then(class_of).map(|called| called.index),
+        )
     }
 
     fn callee(&self, function: u32) -> Option<Callee<'_>> {
@@ -141,31 +260,48 @@ impl Host for LoopHost<'_, '_> {
         }
     }
 
-    fn property(&self, function: u32, path: PathId, object: &Object) -> Option<Property> {
+    fn property(&self, function: u32, path: PathId, class: ClassOf<'_>) -> Option<Property> {
         let machine = self.machine;
         let function = FunctionIndex(function);
         let facts = machine.code.facts(function);
-        let known = machine.code.unit_cache(facts).prop_site(facts, path)?.get();
         let scope = facts.class();
+        let known = machine.code.unit_cache(facts).prop_site(facts, path)?.get();
         let plain = PropSite::PROP_READABLE | PropSite::PROP_WRITABLE;
-        let site = if known.class == SiteRecord::address(&object.class)
+        // What the VM found when it ran the instruction.
+        if known.class == SiteRecord::address(class)
             && known.scope_flags & PropSite::SCOPE_MASK == PropSite::scope_bits(scope)
-            && known.scope_flags & plain != 0
+            && known.scope_flags & plain == plain
         {
-            known
-        } else {
-            machine.fill_prop_site(function, path, object, scope)?
+            let takes = match known.scope_flags & PropSite::PROP_UNTYPED {
+                0 => known.type_mask,
+                _ => TypeMask::MIXED,
+            };
+            return Some(Property {
+                slot: known.slot,
+                takes: Some(takes),
+                first: None,
+            });
+        }
+        let body = machine.code.function(function);
+        let [Step::Property(name)] = body.paths.get(path.index())?.steps.as_slice() else {
+            return None;
         };
-        if site.scope_flags & PropSite::PROP_READABLE == 0 {
+        let table = class_of(class)?.property_table();
+        let property = table.resolve(machine.code.unit_prop_key(function, *name), scope)?;
+        if !property.visible_to(scope, machine.classes) || !property.is_plain_readable() {
             return None;
         }
-        let takes = match site.scope_flags & PropSite::PROP_UNTYPED {
-            0 => site.type_mask,
-            _ => TypeMask::MIXED,
+        let takes = match property.is_untyped() {
+            true => TypeMask::MIXED,
+            false => property.type_mask(),
         };
+        let first = property.is_direct_assignable()
+            && property.is_readonly()
+            && property.set_visible_to(scope, machine.classes);
         Some(Property {
-            slot: site.slot,
-            takes: (site.scope_flags & PropSite::PROP_WRITABLE != 0).then_some(takes),
+            slot: u16::try_from(property.slot()).ok()?,
+            takes: property.is_plain_writable().then_some(takes),
+            first: first.then_some(takes),
         })
     }
 }
@@ -191,11 +327,54 @@ impl Machine<'_> {
                 unreachable!("the entry has found a value in this property");
             }
         }
+        let made = left.made.map(|made| {
+            self.ids.take_many(made.taken);
+            let objects: Vec<_> = made
+                .objects
+                .into_iter()
+                .map(|survivor| self.survivor(position, survivor))
+                .collect();
+            for (register, object) in made.handles {
+                let at = position.frame.base() + register.index();
+                if let Some(slot) = self.registers.slot_mut_at(at) {
+                    *slot = Some(Value::Object(objects[object].clone()));
+                }
+            }
+            (made.gone, made.free)
+        });
         for (register, value) in left.registers {
             let at = position.frame.base() + register.index();
             if let Some(slot) = self.registers.slot_mut_at(at) {
                 *slot = value;
             }
         }
+        if let Some((gone, free)) = made {
+            self.ids.settle(gone, &free);
+        }
+    }
+
+    /// An object that a loop has left alive. One that the VM made before is
+    /// the same one still, so that a `WeakReference` finds it.
+    #[inline(never)]
+    fn survivor(&mut self, position: Position, survivor: Survivor) -> Shared<Object> {
+        let kept = survivor.kept.map(|register| {
+            let at = position.frame.base() + register.index();
+            let object = self.registers.stored_at(at);
+            let Some(Some(Value::Object(object))) = object else {
+                unreachable!("the loop has found the object there");
+            };
+            object.clone()
+        });
+        if let Some(object) = kept {
+            object.set_slots(survivor.members);
+            return object;
+        }
+        let mut properties = class_of(&survivor.class)
+            .and_then(|class| self.classes.template(class))
+            .cloned()
+            .unwrap_or_default();
+        properties.set_slots(survivor.members);
+        self.classes
+            .materialize(survivor.class, survivor.id, properties)
     }
 }

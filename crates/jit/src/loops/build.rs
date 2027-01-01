@@ -10,8 +10,8 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use phera_bytecode::{
-    BinaryOp as Op, BuiltinUnary, CastKind, Function, IncDec, Instruction as I, PathBase, PathId,
-    Reg, SiteArgument, Step, Target, TypeMask, UnaryOp,
+    BinaryOp as Op, BuiltinUnary, CallResult, CastKind, Function, IncDec, Instruction as I,
+    PathBase, PathId, Reg, SiteArgument, Step, Target, TypeMask, UnaryOp,
 };
 use phera_value::Value;
 
@@ -31,22 +31,37 @@ impl Known {
     }
 }
 
+/// An object that the loop has made.
+#[derive(Clone, PartialEq)]
+struct Held {
+    alive: Alive,
+    /// How many registers, prepared calls and running callees hold it. At 0
+    /// it goes and its id is free.
+    handles: usize,
+}
+
+type Objects = Vec<Option<Held>>;
+
 /// The state of the outermost call's caller when that call began.
 #[derive(Clone, PartialEq)]
 struct Rewind {
     ip: usize,
     calls: u16,
     kinds: Vec<Slot>,
+    made: Objects,
+    ids: usize,
 }
 
 /// A call whose arguments are being sent.
 #[derive(Clone, Copy, PartialEq)]
 struct Prepared {
-    /// As in [`Call::caller`].
-    function: u8,
+    /// As in [`Proof`], `None` for `new` without a constructor.
+    function: Option<u8>,
     base: usize,
     sent: usize,
-    this: Option<u8>,
+    this: Option<Kind>,
+    /// It is the constructor of `$this`, and the object is the result.
+    constructs: bool,
 }
 
 /// What is known at a point in the code.
@@ -54,9 +69,46 @@ struct Prepared {
 struct State {
     /// The cells, then the registers of the callees, the outermost first.
     kinds: Vec<Slot>,
+    /// By the number in [`Kind::Made`].
+    made: Objects,
+    /// How many of the next ids are left. A new object takes the last one.
+    ids: usize,
     prepared: Vec<Prepared>,
     rewind: Option<Rewind>,
     calls: u16,
+}
+
+/// The number that each object has at another point, where the same registers
+/// hold it.
+type Renames = [Option<u8>; MADE];
+
+/// The words of the made objects and of the ids that come next.
+struct Words {
+    ids: Vec<Variable>,
+    objects: Vec<(Variable, Vec<(Variable, Variable)>)>,
+}
+
+/// An object that is alive at the end of a round, as in [`Carried`].
+struct Carry {
+    class: Rc<dyn ClassHandle>,
+    registers: Vec<u8>,
+    members: Vec<Kind>,
+}
+
+impl PartialEq for Carry {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.class, &other.class)
+            && self.registers == other.registers
+            && self.members == other.members
+    }
+}
+
+/// Where a property is.
+#[derive(Clone, Copy)]
+enum Place {
+    Cell(usize),
+    /// Of an object that the loop has made.
+    Member(u8, usize),
 }
 
 /// A point that several jumps lead to.
@@ -69,14 +121,18 @@ struct Join {
 #[derive(Clone, Copy)]
 struct Frame<'h> {
     body: &'h Function,
-    /// As in [`Call::caller`].
+    /// As in [`Proof`].
     index: u8,
     /// The number that the VM knows it by.
     function: u32,
-    this: Option<u8>,
+    this: Option<Kind>,
     depth: usize,
     /// Where its registers begin.
     base: usize,
+    /// It is a constructor, which leaves its `$this` to the caller.
+    constructs: bool,
+    /// The caller does not use the result.
+    discarded: bool,
 }
 
 /// Where the walk goes after an instruction.
@@ -87,7 +143,8 @@ enum Next {
     Branch(Word, bool, Target),
     /// The jumps have been made.
     Nowhere,
-    Return(Known),
+    /// With the register of the value.
+    Return(Known, Option<Reg>),
 }
 
 struct Leave {
@@ -104,6 +161,8 @@ struct Walk<'h, 'c> {
     now: Vec<(Variable, Variable)>,
     /// The cells when the outermost call began.
     before: Vec<(Variable, Variable)>,
+    made: Words,
+    made_before: Words,
     budget: Variable,
     later: Variable,
     head: Block,
@@ -114,14 +173,69 @@ struct Walk<'h, 'c> {
     found: Loop,
     /// What the first walk found.
     planned: Option<Loop>,
+    /// The objects that are alive when a round begins.
+    carry: &'c [Carry],
+    /// Those at the end of the first way round.
+    carried_on: Option<Vec<Carry>>,
     objects: Vec<&'h Shared<Object>>,
+    /// The classes that objects are made of.
+    classes: Vec<Rc<dyn ClassHandle>>,
+    /// The `$this` of the callees being walked.
+    receivers: Vec<Kind>,
     functions: Vec<u32>,
     leaves: Vec<Leave>,
     /// The join after the calls being walked, the innermost last.
     returns: Vec<Option<Join>>,
     instructions: usize,
     goes_round: bool,
-    trace: bool,
+    /// What is left to the VM.
+    refusals: Vec<String>,
+}
+
+/// What a walk found out.
+struct Walked {
+    found: Loop,
+    carried_on: Option<Vec<Carry>>,
+    refusals: Vec<String>,
+}
+
+/// How often a loop is walked to find out what is alive between two rounds.
+const WALKS: usize = 6;
+
+/// The objects in the registers of `writes` that nothing but registers holds.
+/// They go when the loop puts something else there, like those it has made.
+/// Without this, a loop that makes a new one only in some rounds would have
+/// nothing to tell it what the others keep.
+fn held_only_here(host: &dyn Host, registers: usize, writes: u128) -> Vec<Carry> {
+    let mut held: Vec<Carry> = Vec::new();
+    for register in bits(writes & ((1 << registers) - 1)) {
+        let of = |register: usize| host.object(Source::Register(Reg(register as u16)));
+        let Some(object) = of(register) else { continue };
+        let holders: Vec<_> = (0..registers)
+            .filter(|&at| of(at).is_some_and(|other| Shared::ptr_eq(other, object)))
+            .map(|at| at as u8)
+            .collect();
+        if Shared::strong_count(object) != holders.len()
+            || !object.is_only_properties()
+            || !host.is_plain(&object.class)
+            || held.iter().any(|known| known.registers == holders)
+        {
+            continue;
+        }
+        let members = object.with_properties(|properties| {
+            Some(members_of(properties)?.map(|(kind, _)| kind).collect())
+        });
+        if let Some(Some(members)) = members {
+            held.push(Carry {
+                class: object.class.clone(),
+                registers: holders,
+                members,
+            });
+        }
+    }
+    held.sort_by_key(|object| object.registers[0]);
+    held.truncate(MADE - 1);
+    held
 }
 
 /// Where the last jump back to `start` is, if a loop starts there that has no
@@ -191,22 +305,51 @@ pub(in super::super) fn build(
     let calls = body.instructions[ip..end].iter().any(|op| {
         matches!(
             op,
-            I::CallMethod { .. } | I::CallDirect { .. } | I::Call { .. }
+            I::CallMethod { .. } | I::CallDirect { .. } | I::Call { .. } | I::New { .. }
         )
     });
     if !calls {
         return None;
     }
-    let mut scratch = Clif::with_name_signature(
-        UserFuncName::default(),
-        LoopCode::signature(CallConv::SystemV),
-    );
-    let plan = walk(host, &mut scratch, None, (ip, end), None, trace)?;
+    // Each walk finds what is alive at the end of a round. The next one starts
+    // with that, until nothing changes.
+    let mut carry = Vec::new();
+    let mut plan = None;
+    for turn in 0..WALKS {
+        let mut scratch = Clif::with_name_signature(
+            UserFuncName::default(),
+            LoopCode::signature(CallConv::SystemV),
+        );
+        let walked = walk(host, &mut scratch, None, (ip, end), None, &carry)?;
+        let done = match &walked.carried_on {
+            None => true,
+            Some(carried_on) => *carried_on == carry,
+        };
+        if done && trace {
+            for refusal in walked.refusals {
+                eprintln!("jit loop @{ip} leaves {refusal}");
+            }
+        }
+        // No way round it, all paths end in the VM.
+        let carried_on = walked.carried_on?;
+        if turn == 0 && walked.found.makes {
+            carry = held_only_here(host, usize::from(body.registers), walked.found.writes);
+            if !carry.is_empty() {
+                continue;
+            }
+        }
+        if done {
+            plan = Some(walked.found);
+            break;
+        }
+        carry = carried_on;
+    }
+    let plan = plan?;
     if whole && !plan.complete {
         return None;
     }
     // Nothing is compiled for a state that it would not run in.
-    if plan.prepare(host, &mut [0; CELLS]).is_none() {
+    if plan.prepare(host, &mut [0; WORDS]).is_none() {
         if trace {
             eprintln!("jit loop @{ip} does not fit what the VM holds now");
         }
@@ -214,14 +357,8 @@ pub(in super::super) fn build(
     }
     let mut found = None;
     let native = LoopCode::compile(|clif, config| {
-        found = Some(walk(
-            host,
-            clif,
-            Some(config),
-            (ip, end),
-            Some(plan),
-            false,
-        )?);
+        let walked = walk(host, clif, Some(config), (ip, end), Some(plan), &carry)?;
+        found = Some(walked.found);
         Some(())
     })?;
     Some((found?, native))
@@ -233,8 +370,8 @@ fn walk(
     config: Option<TargetFrontendConfig>,
     (start, end): (usize, usize),
     planned: Option<Loop>,
-    trace: bool,
-) -> Option<Loop> {
+    carry: &[Carry],
+) -> Option<Walked> {
     let (function, body) = host.running();
     let mut context = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(clif, &mut context);
@@ -242,7 +379,7 @@ fn walk(
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     b.seal_block(entry);
-    let [cells, limit] = *b.block_params(entry).first_chunk::<2>()?;
+    let [words, limit] = *b.block_params(entry).first_chunk::<2>()?;
     let (budget, later) = (b.declare_var(I64), b.declare_var(I64));
     b.def_var(budget, limit);
     let zero = b.ins().iconst(I64, 0);
@@ -253,20 +390,69 @@ fn walk(
             .collect()
     };
     let (now, before) = (variables(CELLS), variables(CELLS));
+    let mut of_objects = || {
+        let ids = variables(MADE).into_iter().map(|(int, _)| int);
+        let objects = (0..MADE).map(|_| (variables(1)[0].0, variables(MEMBERS)));
+        Words {
+            objects: objects.collect(),
+            ids: ids.collect(),
+        }
+    };
+    let (made, made_before) = (of_objects(), of_objects());
+    let mut state = State {
+        kinds: vec![None; CELLS],
+        made: vec![None; MADE],
+        ids: MADE - carry.len(),
+        prepared: Vec::new(),
+        rewind: None,
+        calls: 0,
+    };
+    let mut load = |kind: Kind, (int, float): (Variable, Variable), at: usize| {
+        let (ty, variable) = match kind {
+            Kind::Bool | Kind::Int => (I64, int),
+            Kind::Float => (F64, float),
+            _ => return,
+        };
+        let word = b.ins().load(ty, MemFlagsData::new(), words, at as i32 * 8);
+        b.def_var(variable, word);
+    };
+    let mut classes: Vec<Rc<dyn ClassHandle>> = Vec::new();
+    let mut carried = Vec::new();
+    for (at, object) in carry.iter().enumerate() {
+        let known = classes.iter().position(|c| Rc::ptr_eq(c, &object.class));
+        let class = known.unwrap_or(classes.len());
+        if known.is_none() {
+            classes.push(object.class.clone());
+        }
+        let class = (OBJECTS + class) as u8;
+        for &register in &object.registers {
+            state.kinds[usize::from(register)] = Some(Kind::Made(at as u8));
+        }
+        state.made[at] = Some(Held {
+            alive: Alive {
+                class,
+                members: object.members.clone(),
+            },
+            handles: object.registers.len(),
+        });
+        carried.push(Carried {
+            class,
+            registers: object.registers.clone(),
+            members: object.members.clone(),
+        });
+        let (id, members) = &made.objects[at];
+        load(Kind::Int, (*id, *id), id_word(at));
+        for (slot, &kind) in object.members.iter().enumerate() {
+            load(kind, members[slot], id_word(at) + 1 + slot);
+        }
+    }
     if let Some(planned) = &planned {
         for &(cell, kind) in &planned.reads {
-            let (int, float) = now[usize::from(cell)];
-            let at = i32::from(cell) * 8;
-            match kind {
-                Kind::Bool | Kind::Int => {
-                    let word = b.ins().load(I64, MemFlagsData::new(), cells, at);
-                    b.def_var(int, word);
-                }
-                Kind::Float => {
-                    let word = b.ins().load(F64, MemFlagsData::new(), cells, at);
-                    b.def_var(float, word);
-                }
-                _ => {}
+            load(kind, now[usize::from(cell)], cell.into());
+        }
+        if planned.makes {
+            for (at, &id) in made.ids[..state.ids].iter().enumerate() {
+                load(Kind::Int, (id, id), CELLS + at);
             }
         }
     }
@@ -278,21 +464,19 @@ fn walk(
         b,
         now,
         before,
+        made,
+        made_before,
         budget,
         later,
         head,
         start,
-        state: State {
-            kinds: vec![None; CELLS],
-            prepared: Vec::new(),
-            rewind: None,
-            calls: 0,
-        },
+        state,
         ip: start,
         found: Loop {
             objects: Vec::new(),
-            calls: Vec::new(),
-            accesses: Vec::new(),
+            proofs: Vec::new(),
+            carried,
+            makes: false,
             fields: Vec::new(),
             reads: Vec::new(),
             writes: 0,
@@ -303,15 +487,19 @@ fn walk(
             complete: true,
         },
         planned,
+        carry,
+        carried_on: None,
         objects: Vec::new(),
+        classes,
+        receivers: Vec::new(),
         functions: vec![function],
         leaves: Vec::new(),
         returns: Vec::new(),
         instructions: 0,
         goes_round: false,
-        trace,
+        refusals: Vec::new(),
     };
-    let this = walk.object(Source::This);
+    let this = walk.object(Source::This).map(Kind::Object);
     let frame = Frame {
         body,
         index: 0,
@@ -319,12 +507,15 @@ fn walk(
         this,
         depth: 0,
         base: 0,
+        constructs: false,
+        discarded: false,
     };
     walk.instructions(&frame, start, end)?;
-    if !walk.goes_round || walk.found.calls.is_empty() {
+    let calls = walk.functions.len() > 1 || walk.found.makes;
+    if !calls {
         return None;
     }
-    walk.finish(cells, config)
+    walk.finish(words, config)
 }
 
 impl<'h> Walk<'h, '_> {
@@ -355,13 +546,9 @@ impl<'h> Walk<'h, '_> {
             let next = match self.step(frame, ip, code[ip]) {
                 Ok(next) => next,
                 Err(Refused::Here) => {
-                    if self.trace {
-                        let (name, op) = (&frame.body.name, code[ip]);
-                        eprintln!(
-                            "jit loop @{} leaves {name} @{ip} to the VM: {op:?}",
-                            self.start
-                        );
-                    }
+                    let (name, op) = (&frame.body.name, code[ip]);
+                    self.refusals
+                        .push(format!("{name} @{ip} to the VM: {op:?}"));
                     self.found.complete = false;
                     self.state = before;
                     self.leave(ip);
@@ -391,7 +578,7 @@ impl<'h> Walk<'h, '_> {
                     self.b.switch_to_block(following);
                     live = true;
                 }
-                Next::Return(value) => self.leave_callee(frame, value),
+                Next::Return(value, from) => self.leave_callee(frame, value, from),
             }
         }
         if live {
@@ -448,8 +635,12 @@ impl<'h> Walk<'h, '_> {
     /// Jumps to a point that another jump leads to as well. When the two do
     /// not agree about the kinds, this one leaves the loop instead.
     fn jump_to(&mut self, join: &mut Join, target: usize, depth: usize) {
-        match self.agree(&join.state, depth) {
-            Some(state) => {
+        let agreed = self
+            .renames(&join.state)
+            .and_then(|renames| Some((renames, self.agree(&join.state, depth)?)));
+        match agreed {
+            Some((renames, state)) => {
+                self.rename(&renames);
                 join.state = state;
                 self.b.ins().jump(join.block, &[]);
             }
@@ -457,6 +648,86 @@ impl<'h> Walk<'h, '_> {
         }
     }
 
+    /// The numbers that the made objects have in `other`, if each has the
+    /// same holders, class and kinds of properties there.
+    fn renames(&self, other: &State) -> Option<Renames> {
+        let mut renames: Renames = [None; MADE];
+        let mut same = |from: u8, to: u8| match renames[usize::from(from)] {
+            Some(known) => known == to,
+            None if renames.contains(&Some(to)) => false,
+            None => {
+                renames[usize::from(from)] = Some(to);
+                true
+            }
+        };
+        // A callee knows its `$this` by its number.
+        let prepared = self.state.prepared.iter().filter_map(|call| call.this);
+        for kind in prepared.chain(self.receivers.iter().copied()) {
+            if let Kind::Made(id) = kind
+                && !same(id, id)
+            {
+                return None;
+            }
+        }
+        for pair in self.state.kinds.iter().zip(&other.kinds) {
+            let agrees = match pair {
+                (Some(Kind::Made(from)), Some(Kind::Made(to))) => same(*from, *to),
+                (Some(Kind::Made(_)), _) | (_, Some(Kind::Made(_))) => false,
+                _ => true,
+            };
+            if !agrees {
+                return None;
+            }
+        }
+        for (held, to) in self.state.made.iter().zip(renames) {
+            let there = to.and_then(|to| other.made[usize::from(to)].as_ref());
+            if held.as_ref() != there {
+                return None;
+            }
+        }
+        let alive = |state: &State| state.made.iter().flatten().count();
+        (alive(&self.state) == alive(other) && self.state.ids == other.ids).then_some(renames)
+    }
+
+    /// Gives the made objects these numbers.
+    fn rename(&mut self, renames: &Renames) {
+        let mut moved = Vec::new();
+        let mut made: Objects = vec![None; MADE];
+        for (from, to) in renames.iter().enumerate() {
+            let Some(to) = to.map(usize::from) else {
+                continue;
+            };
+            let Some(held) = self.state.made[from].take() else {
+                continue;
+            };
+            if from != to {
+                let id = self.b.use_var(self.made.objects[from].0);
+                moved.push((self.made.objects[to].0, id));
+                for (slot, &kind) in held.alive.members.iter().enumerate() {
+                    let old = variable(kind, self.made.objects[from].1[slot]);
+                    let new = variable(kind, self.made.objects[to].1[slot]);
+                    if let (Some(old), Some(new)) = (old, new) {
+                        moved.push((new, self.b.use_var(old)));
+                    }
+                }
+            }
+            made[to] = Some(held);
+        }
+        for (variable, word) in moved {
+            self.b.def_var(variable, word);
+        }
+        self.state.made = made;
+        for kind in self.state.kinds.iter_mut().flatten() {
+            if let Kind::Made(id) = kind
+                && let Some(to) = renames[usize::from(*id)]
+            {
+                *id = to;
+            }
+        }
+    }
+
+    /// What holds at a point that two jumps lead to, with the numbers that
+    /// `other` has for the made objects. [`Self::renames`] has compared those.
     fn agree(&mut self, other: &State, depth: usize) -> Option<State> {
         let mut state = other.clone();
         if state.prepared != self.state.prepared
@@ -468,7 +739,7 @@ impl<'h> Walk<'h, '_> {
         state.calls = state.calls.max(self.state.calls);
         for cell in 0..state.kinds.len() {
             let (a, b) = (state.kinds[cell], self.state.kinds[cell]);
-            if a == b {
+            if a == b || matches!(a, Some(Kind::Made(_))) {
                 continue;
             }
             state.kinds[cell] = match (a, b) {
@@ -486,8 +757,41 @@ impl<'h> Walk<'h, '_> {
         Some(state)
     }
 
+    /// The made objects that are alive between two rounds, numbered by the
+    /// first register that holds each.
+    fn carry(&self) -> (Vec<Carry>, Renames) {
+        let mut carry: Vec<Carry> = Vec::new();
+        let mut renames: Renames = [None; MADE];
+        for (register, kind) in self.state.kinds[..REGISTERS].iter().enumerate() {
+            let &Some(Kind::Made(id)) = kind else {
+                continue;
+            };
+            let id = usize::from(id);
+            let Some(held) = &self.state.made[id] else {
+                continue;
+            };
+            let number = *renames[id].get_or_insert_with(|| {
+                carry.push(Carry {
+                    class: self.classes[usize::from(held.alive.class) - OBJECTS].clone(),
+                    registers: Vec::new(),
+                    members: held.alive.members.clone(),
+                });
+                carry.len() as u8 - 1
+            });
+            carry[usize::from(number)].registers.push(register as u8);
+        }
+        (carry, renames)
+    }
+
     /// The end of a round.
     fn round(&mut self) {
+        let (carry, renames) = self.carry();
+        let same = carry == self.carry;
+        self.carried_on.get_or_insert(carry);
+        if !same {
+            self.leave(self.start);
+            return;
+        }
         let writes = self.planned.as_ref().map_or(0, |planned| planned.writes);
         let reads = match &self.planned {
             Some(planned) => planned.reads.clone(),
@@ -509,13 +813,18 @@ impl<'h> Walk<'h, '_> {
             }
         });
         let first = !self.goes_round;
-        let same =
-            first || bits(writes).all(|cell| self.found.later[cell] == self.state.kinds[cell]);
+        let renamed = |kind: Slot| match kind {
+            Some(Kind::Made(id)) => renames[usize::from(id)].map(Kind::Made),
+            kind => kind,
+        };
+        let same = first
+            || bits(writes).all(|cell| self.found.later[cell] == renamed(self.state.kinds[cell]));
         if !holds || !stays || !same {
             // Other kinds than the code is made for.
             self.leave(self.start);
             return;
         }
+        self.rename(&renames);
         if first {
             self.goes_round = true;
             for cell in 0..CELLS {
@@ -546,22 +855,28 @@ impl<'h> Walk<'h, '_> {
             calls: self.state.calls,
             spent,
             kinds: [None; CELLS],
+            made: Vec::new(),
+            ids: self.state.ids,
         };
-        let kinds = match &self.state.rewind {
+        let (kinds, made) = match &self.state.rewind {
             Some(rewind) => {
                 exit.ip = rewind.ip as u16;
                 exit.calls = rewind.calls;
-                &rewind.kinds
+                exit.ids = rewind.ids;
+                (&rewind.kinds, &rewind.made)
             }
-            None => &self.state.kinds,
+            None => (&self.state.kinds, &self.state.made),
         };
         exit.kinds.copy_from_slice(&kinds[..CELLS]);
+        let alive = |held: &Option<Held>| held.as_ref().map(|held| held.alive.clone());
+        exit.made.extend(made.iter().map(alive));
         let rewound = self.state.rewind.is_some();
         if let Some(leave) = self.leaves.iter().find(|leave| {
             leave.rewound == rewound
                 && (leave.exit.ip, leave.exit.calls, leave.exit.spent)
                     == (exit.ip, exit.calls, exit.spent)
                 && leave.exit.kinds == exit.kinds
+                && leave.exit.made == exit.made
         }) {
             return leave.block;
         }
@@ -687,8 +1002,31 @@ impl<'h> Walk<'h, '_> {
         }
     }
 
-    fn set(&mut self, cell: usize, value: Known) {
-        let (int, float) = self.now[cell];
+    fn hold(&mut self, kind: Kind) {
+        if let Kind::Made(id) = kind
+            && let Some(held) = &mut self.state.made[usize::from(id)]
+        {
+            held.handles += 1;
+        }
+    }
+
+    /// One handle on a value goes. The last one on a made object frees its id.
+    fn release(&mut self, kind: Kind) {
+        let Kind::Made(id) = kind else { return };
+        let slot = &mut self.state.made[usize::from(id)];
+        let Some(held) = slot else { return };
+        held.handles -= 1;
+        if held.handles == 0 {
+            *slot = None;
+            let id = self.b.use_var(self.made.objects[usize::from(id)].0);
+            // Without the mark of an object that the VM made.
+            let id = self.b.ins().band_imm_u(id, i64::from(u32::MAX));
+            self.b.def_var(self.made.ids[self.state.ids], id);
+            self.state.ids += 1;
+        }
+    }
+
+    fn define(&mut self, (int, float): (Variable, Variable), value: Known) {
         match value.word {
             Some(word) if value.kind == Kind::Float => self.b.def_var(float, word),
             Some(word) => {
@@ -697,7 +1035,15 @@ impl<'h> Walk<'h, '_> {
             }
             None => {}
         }
-        self.state.kinds[cell] = Some(value.kind);
+    }
+
+    fn set(&mut self, cell: usize, value: Known) {
+        self.hold(value.kind);
+        self.define(self.now[cell], value);
+        let old = self.state.kinds[cell].replace(value.kind);
+        if let Some(old) = old {
+            self.release(old);
+        }
         if cell < CELLS {
             self.found.writes |= 1 << cell;
         }
@@ -765,7 +1111,7 @@ impl<'h> Walk<'h, '_> {
     fn truth(&mut self, value: Known) -> Answer<Word> {
         let word = match (value.kind, value.word) {
             (Kind::Null, _) => self.b.ins().iconst(I64, 0),
-            (Kind::Object(_), _) => self.b.ins().iconst(I64, 1),
+            (Kind::Object(_) | Kind::Made(_), _) => self.b.ins().iconst(I64, 1),
             (Kind::Bool, Some(word)) => word,
             (Kind::Int, Some(word)) => self.b.ins().icmp_imm_s(IntCC::NotEqual, word, 0),
             (Kind::Float, Some(word)) => {
@@ -787,7 +1133,7 @@ impl<'h> Walk<'h, '_> {
             Kind::Bool => TypeMask::BOOL,
             Kind::Int => TypeMask::INT,
             Kind::Float => TypeMask::FLOAT,
-            Kind::Object(_) => TypeMask::OBJECT,
+            Kind::Object(_) | Kind::Made(_) => TypeMask::OBJECT,
             Kind::Empty | Kind::Other => return Err(Refused::Here),
         };
         if takes.contains(own) {
@@ -801,6 +1147,40 @@ impl<'h> Walk<'h, '_> {
             });
         }
         Err(Refused::Here)
+    }
+
+    /// The same for a parameter of `function`, or for its result. Their types
+    /// can name a class.
+    fn fit_declared(
+        &mut self,
+        value: Known,
+        takes: TypeMask,
+        (function, parameter): (u8, Option<usize>),
+        called: Option<Kind>,
+    ) -> Answer<Known> {
+        let Some(class) = self.class_of(value.kind) else {
+            return self.fit(value, takes);
+        };
+        if takes.contains(TypeMask::OBJECT) {
+            return Ok(value);
+        }
+        let called = called.and_then(|this| self.class_of(this));
+        let number = self.functions[usize::from(function)];
+        if !self.host.takes(
+            number,
+            parameter,
+            self.class(class),
+            called.map(|called| self.class(called)),
+        ) {
+            return Err(Refused::Here);
+        }
+        self.found.proofs.push(Proof::Takes {
+            function,
+            parameter: parameter.map(|parameter| parameter as u8),
+            class,
+            called,
+        });
+        Ok(value)
     }
 
     fn compare(&mut self, op: Op, a: Known, b: Known) -> Answer<Known> {
@@ -835,13 +1215,19 @@ impl<'h> Walk<'h, '_> {
                 };
                 return Ok(self.bool(same));
             }
-            (Kind::Object(a), Kind::Object(b)) if a == b => match op {
+            (Kind::Object(_) | Kind::Made(_), _) if a.kind == b.kind => match op {
                 Op::Equal => return Ok(self.constant(true)),
                 Op::NotEqual => return Ok(self.constant(false)),
                 _ => return Err(Refused::Here),
             },
-            (Kind::Object(_), Kind::Int | Kind::Float | Kind::Object(_))
-            | (Kind::Int | Kind::Float, Kind::Object(_)) => return Err(Refused::Here),
+            // `==` compares two objects by what they hold.
+            (
+                Kind::Object(_) | Kind::Made(_),
+                Kind::Int | Kind::Float | Kind::Object(_) | Kind::Made(_),
+            )
+            | (Kind::Int | Kind::Float, Kind::Object(_) | Kind::Made(_)) => {
+                return Err(Refused::Here);
+            }
             (Kind::Int | Kind::Float, Kind::Int | Kind::Float) => {
                 let (a, b) = (self.float(a)?, self.float(b)?);
                 self.b.ins().fcmp(floats, a, b)
@@ -954,14 +1340,33 @@ impl<'h> Walk<'h, '_> {
         })
     }
 
-    /// The cell of the property that is the whole of `path`, and what can be
-    /// stored in it. `on` names the object in an instruction that has it.
+    /// The number of the class of an object, as in [`Proof`].
+    fn class_of(&self, kind: Kind) -> Option<u8> {
+        match kind {
+            Kind::Object(id) => Some(id),
+            Kind::Made(id) => {
+                let held = self.state.made[usize::from(id)].as_ref()?;
+                Some(held.alive.class)
+            }
+            _ => None,
+        }
+    }
+
+    fn class(&self, id: u8) -> ClassOf<'_> {
+        match usize::from(id).checked_sub(OBJECTS) {
+            None => &self.objects[usize::from(id)].class,
+            Some(made) => &self.classes[made],
+        }
+    }
+
+    /// The property that is the whole of `path`, and what can be stored in
+    /// it. `on` names the object in an instruction that has it.
     fn property(
         &mut self,
         frame: &Frame<'h>,
         path: PathId,
         on: Option<(Reg, bool)>,
-    ) -> Answer<(usize, Option<TypeMask>)> {
+    ) -> Answer<(Place, Option<TypeMask>)> {
         let whole = &frame.body.paths[path.index()];
         let [Step::Property(_)] = whole.steps.as_slice() else {
             return Err(Refused::Here);
@@ -973,26 +1378,40 @@ impl<'h> Walk<'h, '_> {
         };
         let object = match register {
             None => frame.this.ok_or(Refused::Here)?,
-            Some(register) => match self.read(frame, register)?.kind {
-                Kind::Object(id) => id,
-                _ => return Err(Refused::Here),
-            },
+            Some(register) => self.read(frame, register)?.kind,
         };
-        let holder = self.objects[usize::from(object)];
+        let class = self.class_of(object).ok_or(Refused::Here)?;
         let property = self
             .host
-            .property(frame.function, path, holder)
+            .property(frame.function, path, self.class(class))
             .ok_or(Refused::Here)?;
-        let access = Access {
-            function: frame.index,
-            path,
-            object,
-            property,
-        };
-        if !self.found.accesses.contains(&access) {
-            self.found.accesses.push(access);
+        let known = self.found.proofs.iter().any(|proof| {
+            matches!(*proof, Proof::Property { function, path: other, class: of, property: what }
+                if (function, other, of, what) == (frame.index, path, class, property))
+        });
+        if !known {
+            self.found.proofs.push(Proof::Property {
+                function: frame.index,
+                path,
+                class,
+                property,
+            });
         }
-        let field = (object, property.slot);
+        let id = match object {
+            Kind::Object(id) => id,
+            Kind::Made(id) => {
+                let slot = usize::from(property.slot);
+                let held = self.state.made[usize::from(id)].as_ref();
+                let member = held.and_then(|held| held.alive.members.get(slot));
+                let takes = match member.ok_or(Refused::Here)? {
+                    Kind::Empty => property.takes.or(property.first),
+                    _ => property.takes,
+                };
+                return Ok((Place::Member(id, slot), takes));
+            }
+            _ => return Err(Refused::Here),
+        };
+        let field = (id, property.slot);
         let at = match self.found.fields.iter().position(|other| *other == field) {
             Some(at) => at,
             None if self.found.fields.len() < PROPERTIES => {
@@ -1001,17 +1420,53 @@ impl<'h> Walk<'h, '_> {
             }
             None => return Err(Refused::Here),
         };
-        Ok((REGISTERS + at, property.takes))
+        Ok((Place::Cell(REGISTERS + at), property.takes))
+    }
+
+    /// What a property holds. `Empty` for one without a value, which only a
+    /// made object can have here.
+    fn look(&mut self, place: Place) -> Answer<Known> {
+        let (id, slot) = match place {
+            Place::Cell(cell) => return self.get(cell),
+            Place::Member(id, slot) => (usize::from(id), slot),
+        };
+        let held = self.state.made[id].as_ref().ok_or(Refused::Here)?;
+        let kind = held.alive.members[slot];
+        if kind == Kind::Other {
+            return Err(Refused::Here);
+        }
+        let word = variable(kind, self.made.objects[id].1[slot]);
+        Ok(Known {
+            kind,
+            word: word.map(|word| self.b.use_var(word)),
+        })
+    }
+
+    /// The value of a property that has one.
+    fn fetch(&mut self, place: Place) -> Answer<Known> {
+        let value = self.look(place)?;
+        match value.kind {
+            Kind::Empty => Err(Refused::Here),
+            _ => Ok(value),
+        }
     }
 
     /// Stores in a property. Gives the value that is there afterwards.
-    fn store(&mut self, (cell, takes): (usize, Option<TypeMask>), value: Known) -> Answer<Known> {
+    fn store(&mut self, (place, takes): (Place, Option<TypeMask>), value: Known) -> Answer<Known> {
         let value = self.fit(value, takes.ok_or(Refused::Here)?)?;
-        if matches!(value.kind, Kind::Object(_)) {
+        if matches!(value.kind, Kind::Object(_) | Kind::Made(_)) {
             // It would be alive longer than its register.
             return Err(Refused::Here);
         }
-        self.set(cell, value);
+        match place {
+            Place::Cell(cell) => self.set(cell, value),
+            Place::Member(id, slot) => {
+                let id = usize::from(id);
+                let held = self.state.made[id].as_mut().ok_or(Refused::Here)?;
+                held.alive.members[slot] = value.kind;
+                self.define(self.made.objects[id].1[slot], value);
+            }
+        }
         Ok(value)
     }
 
@@ -1024,146 +1479,304 @@ impl<'h> Walk<'h, '_> {
             ip,
             calls: self.state.calls,
             kinds: self.state.kinds[..CELLS].to_vec(),
+            made: self.state.made.clone(),
+            ids: self.state.ids,
         });
         let Some(planned) = &self.planned else { return };
+        let mut copies = Vec::new();
         for cell in bits(planned.writes) {
-            let (now, before) = (self.now[cell], self.before[cell]);
-            match self.state.kinds[cell].or(planned.later[cell]) {
-                Some(Kind::Bool | Kind::Int) => {
-                    let word = self.b.use_var(now.0);
-                    self.b.def_var(before.0, word);
-                }
-                Some(Kind::Float) => {
-                    let word = self.b.use_var(now.1);
-                    self.b.def_var(before.1, word);
-                }
-                _ => {}
+            if let Some(kind) = self.state.kinds[cell].or(planned.later[cell])
+                && let Some(now) = variable(kind, self.now[cell])
+                && let Some(before) = variable(kind, self.before[cell])
+            {
+                copies.push((now, before));
             }
         }
+        if planned.makes {
+            let ids = self.made.ids.iter().zip(&self.made_before.ids);
+            copies.extend(
+                ids.take(self.state.ids)
+                    .map(|(now, before)| (*now, *before)),
+            );
+        }
+        let objects = self.made.objects.iter().zip(&self.made_before.objects);
+        for (held, (now, before)) in self.state.made.iter().zip(objects) {
+            let Some(held) = held else { continue };
+            copies.push((now.0, before.0));
+            for (slot, &kind) in held.alive.members.iter().enumerate() {
+                if let Some(now) = variable(kind, now.1[slot])
+                    && let Some(before) = variable(kind, before.1[slot])
+                {
+                    copies.push((now, before));
+                }
+            }
+        }
+        for (now, before) in copies {
+            let word = self.b.use_var(now);
+            self.b.def_var(before, word);
+        }
+    }
+
+    fn caller(&self, frame: &Frame<'h>) -> (Caller<'_>, Option<u8>) {
+        let this = frame.this.and_then(|this| self.class_of(this));
+        let caller = Caller {
+            function: frame.function,
+            running: frame.index == 0,
+            this: this.map(|this| self.class(this)),
+        };
+        (caller, this)
     }
 
     /// The function that the call at `ip` reaches, with a place for its
     /// arguments.
-    fn prepare(&mut self, frame: &Frame<'h>, ip: usize, receiver: Option<u8>) -> Answer<()> {
-        let depth = frame.depth + 1;
-        if depth > DEPTH || self.found.calls.len() == CALLS {
-            return Err(Refused::Here);
-        }
-        let holder = |id: u8| &**self.objects[usize::from(id)];
-        let caller = Caller {
-            function: frame.function,
-            running: frame.index == 0,
-            this: frame.this.map(holder),
-        };
+    fn prepare(&mut self, frame: &Frame<'h>, ip: usize, receiver: Option<Kind>) -> Answer<()> {
+        let on = receiver.and_then(|receiver| self.class_of(receiver));
+        let (caller, this) = self.caller(frame);
         let reached = self
             .host
-            .target(caller, ip, receiver.map(holder))
+            .target(caller, ip, on.map(|on| self.class(on)))
             .ok_or(Refused::Here)?;
-        let callee = self.host.callee(reached.function).ok_or(Refused::Here)?;
-        self.found.calls.push(Call {
+        let callee = self.enterable(frame, reached.function)?;
+        self.found.proofs.push(Proof::Call {
             caller: frame.index,
             ip: ip as u16,
-            receiver,
-            this: frame.this,
+            receiver: on,
+            this,
             keeps_this: reached.keeps_this,
             code: callee.body.instructions.clone(),
         });
-        self.functions.push(reached.function);
-        self.found.depth = self.found.depth.max(depth);
-        let base = self.state.kinds.len();
-        // One at least, for the result.
-        let end = base + usize::from(callee.body.registers).max(1);
-        for _ in self.now.len()..end {
-            let pair = (self.b.declare_var(I64), self.b.declare_var(F64));
-            self.now.push(pair);
+        let this = if reached.keeps_this {
+            frame.this
+        } else {
+            receiver
+        };
+        self.expect(Some((reached.function, callee)), this, false);
+        Ok(())
+    }
+
+    /// The function with this number, if one more call to it can be taken in.
+    fn enterable(&mut self, frame: &Frame<'h>, function: u32) -> Answer<Callee<'h>> {
+        let depth = frame.depth + 1;
+        if depth > DEPTH || self.functions.len() > CALLS {
+            return Err(Refused::Here);
         }
-        self.state.kinds.resize(end, Some(Kind::Empty));
+        let callee = self.host.callee(function).ok_or(Refused::Here)?;
+        self.found.depth = self.found.depth.max(depth);
+        Ok(callee)
+    }
+
+    /// Makes a place for the arguments of a call.
+    fn expect(&mut self, callee: Option<(u32, Callee<'h>)>, this: Option<Kind>, constructs: bool) {
+        let base = self.state.kinds.len();
+        let function = callee.map(|(function, callee)| {
+            self.functions.push(function);
+            // One at least, for the result.
+            let end = base + usize::from(callee.body.registers).max(1);
+            for _ in self.now.len()..end {
+                let pair = (self.b.declare_var(I64), self.b.declare_var(F64));
+                self.now.push(pair);
+            }
+            self.state.kinds.resize(end, Some(Kind::Empty));
+            self.functions.len() as u8 - 1
+        });
+        if let Some(this) = this {
+            self.hold(this);
+        }
         self.state.prepared.push(Prepared {
-            function: self.found.calls.len() as u8,
+            function,
             base,
             sent: 0,
-            this: if reached.keeps_this {
-                frame.this
-            } else {
-                receiver
-            },
+            this,
+            constructs,
         });
+    }
+
+    /// `new`: the object, and its constructor with a place for the arguments.
+    fn make(&mut self, frame: &Frame<'h>, ip: usize) -> Answer<()> {
+        let (caller, this) = self.caller(frame);
+        let new = self.host.made_by(caller, ip).ok_or(Refused::Here)?;
+        let members: Vec<_> = members_of(new.properties).ok_or(Refused::Here)?.collect();
+        let constructor = match new.constructor {
+            Some(function) => Some((function, self.enterable(frame, function)?)),
+            None => {
+                let next = frame.body.instructions.get(ip + 1);
+                if !matches!(next, Some(I::Call { .. })) {
+                    return Err(Refused::Here);
+                }
+                None
+            }
+        };
+        let known = self.classes.iter().position(|c| Rc::ptr_eq(c, &new.class));
+        let class = known.unwrap_or(self.classes.len());
+        let free = self.state.made.iter().position(Option::is_none);
+        let number = free.filter(|_| self.state.ids > 0).ok_or(Refused::Here)?;
+        if class == CLASSES - OBJECTS {
+            return Err(Refused::Here);
+        }
+        if known.is_none() {
+            self.classes.push(new.class);
+        }
+        let class = (OBJECTS + class) as u8;
+        self.found.makes = true;
+        self.found.proofs.push(Proof::New {
+            caller: frame.index,
+            ip: ip as u16,
+            this,
+            class,
+            members: members.clone(),
+            constructor: constructor.map(|(_, callee)| callee.body.instructions.clone()),
+        });
+        self.state.ids -= 1;
+        let id = self.b.use_var(self.made.ids[self.state.ids]);
+        self.b.def_var(self.made.objects[number].0, id);
+        for (slot, &(kind, word)) in members.iter().enumerate() {
+            let word = match kind {
+                Kind::Bool | Kind::Int => self.b.ins().iconst(I64, word as i64),
+                Kind::Float => self.b.ins().f64const(f64::from_bits(word)),
+                _ => continue,
+            };
+            let word = Some(word);
+            self.define(self.made.objects[number].1[slot], Known { kind, word });
+        }
+        self.state.made[number] = Some(Held {
+            alive: Alive {
+                class,
+                members: members.into_iter().map(|(kind, _)| kind).collect(),
+            },
+            handles: 0,
+        });
+        self.expect(constructor, Some(Kind::Made(number as u8)), true);
         Ok(())
     }
 
     fn send(&mut self, value: Known) -> Answer<()> {
         let call = self.state.prepared.last_mut().ok_or(Refused::Here)?;
-        let function = self.functions[usize::from(call.function)];
+        let index = call.function.ok_or(Refused::Here)?;
+        let function = self.functions[usize::from(index)];
         let takes = self
             .host
             .parameter(function, call.sent)
             .ok_or(Refused::Here)?;
-        let cell = call.base + call.sent;
+        let (cell, parameter) = (call.base + call.sent, Some(call.sent));
         call.sent += 1;
-        let value = self.fit(value, takes)?;
+        let value = self.fit_declared(value, takes, (index, parameter), None)?;
         self.set(cell, value);
         Ok(())
     }
 
-    /// Makes the call that has been prepared last.
-    fn call(&mut self, frame: &Frame<'h>, dst: Reg) -> Answer<Next> {
+    /// Makes the call that has been prepared last. `taken` is the register
+    /// that its receiver came from, if nothing uses that any more.
+    fn call(
+        &mut self,
+        frame: &Frame<'h>,
+        (dst, result): (Reg, CallResult),
+        taken: Option<Reg>,
+    ) -> Answer<Next> {
         let call = self.state.prepared.pop().ok_or(Refused::Here)?;
-        let function = self.functions[usize::from(call.function)];
-        let callee = self.host.callee(function).ok_or(Refused::Here)?;
-        if call.sent < callee.required {
-            return Err(Refused::Here);
+        let discarded = result == CallResult::Discarded;
+        if let Some(index) = call.function {
+            let function = self.functions[usize::from(index)];
+            let callee = self.host.callee(function).ok_or(Refused::Here)?;
+            if call.sent < callee.required {
+                return Err(Refused::Here);
+            }
+            self.returns.push(None);
+            self.receivers.extend(call.this);
+            let inner = Frame {
+                body: callee.body,
+                index,
+                function,
+                this: call.this,
+                depth: frame.depth + 1,
+                base: call.base,
+                constructs: call.constructs,
+                discarded,
+            };
+            let walked = self.instructions(&inner, 0, callee.body.instructions.len());
+            let after = self.returns.pop().flatten();
+            if call.this.is_some() {
+                self.receivers.pop();
+            }
+            walked.ok_or(Refused::Loop)?;
+            let Some(after) = after else {
+                return Ok(Next::Nowhere);
+            };
+            self.enter(after);
         }
-        self.returns.push(None);
-        let inner = Frame {
-            body: callee.body,
-            index: call.function,
-            function,
-            this: call.this,
-            depth: frame.depth + 1,
-            base: call.base,
+        // What holds the result now, and has to let go of it.
+        let (value, holder) = match call.this {
+            Some(this) if call.constructs => (Known::bare(this), this),
+            _ => {
+                let value = self.get(call.base)?;
+                (value, value.kind)
+            }
         };
-        let walked = self.instructions(&inner, 0, callee.body.instructions.len());
-        let after = self.returns.pop().flatten();
-        walked.ok_or(Refused::Loop)?;
-        let Some(after) = after else {
-            return Ok(Next::Nowhere);
-        };
-        self.enter(after);
-        let result = self.get(call.base)?;
         self.state.kinds.truncate(call.base);
         self.state.calls += 1;
         if frame.depth == 0 && self.state.prepared.is_empty() {
             self.state.rewind = None;
         }
-        self.write(frame, dst, result);
+        if let Some(receiver) = taken {
+            self.clear(frame, receiver);
+        }
+        if !discarded {
+            self.write(frame, dst, value);
+        }
+        self.release(holder);
         Ok(Next::Following)
     }
 
-    /// Leaves a callee. All its returns come together, with the result in its
-    /// first register.
-    fn leave_callee(&mut self, frame: &Frame<'h>, value: Known) {
-        self.state.kinds[frame.base + 1..].fill(Some(Kind::Empty));
+    /// Leaves a callee with a value that came from the register `from`. All
+    /// its returns come together, with the result in its first register.
+    fn leave_callee(&mut self, frame: &Frame<'h>, value: Known, from: Option<Reg>) {
+        let mut value = value;
+        if frame.constructs || frame.discarded {
+            // PHP lets go of an unused result before the variables.
+            if let Some(from) = from.filter(|from| from.index() >= frame.body.locals.len()) {
+                self.clear(frame, from);
+            }
+            value = Known::bare(Kind::Null);
+        }
+        self.hold(value.kind);
+        for cell in frame.base..self.state.kinds.len() {
+            self.set(cell, Known::bare(Kind::Empty));
+        }
+        if let Some(this) = frame.this.filter(|_| !frame.constructs) {
+            self.release(this);
+        }
         self.set(frame.base, value);
+        self.release(value.kind);
         let mut join = self.returns.pop().flatten();
         match &mut join {
-            Some(join) => match self.state.kinds[frame.base] == join.state.kinds[frame.base] {
-                true => self.jump_to(join, 0, frame.depth),
-                false => self.leave(0),
-            },
+            Some(join) => {
+                let results = (self.state.kinds[frame.base], join.state.kinds[frame.base]);
+                match results {
+                    (Some(Kind::Made(_)), Some(Kind::Made(_))) => {
+                        self.jump_to(join, 0, frame.depth);
+                    }
+                    (one, other) if one == other => self.jump_to(join, 0, frame.depth),
+                    _ => self.leave(0),
+                }
+            }
             None => join = Some(self.join()),
         }
         self.returns.push(join);
     }
 
     /// Writes what native code changed, and says where it stopped.
-    fn finish(mut self, cells: Word, config: Option<TargetFrontendConfig>) -> Option<Loop> {
+    fn finish(mut self, words: Word, config: Option<TargetFrontendConfig>) -> Option<Walked> {
         let (Some(planned), Some(config)) = (&self.planned, config) else {
-            return Some(self.found);
+            return Some(Walked {
+                found: self.found,
+                carried_on: self.carried_on,
+                refusals: self.refusals,
+            });
         };
         if planned.objects != self.found.objects
             || planned.fields != self.found.fields
             || !self.goes_round
             || planned.writes != self.found.writes
+            || planned.makes != self.found.makes
             || self.found.reads.len() != planned.reads.len()
             || self.found.later != planned.later
         {
@@ -1173,21 +1786,35 @@ impl<'h> Walk<'h, '_> {
         for (at, leave) in self.leaves.into_iter().enumerate() {
             self.b.switch_to_block(leave.block);
             self.b.seal_block(leave.block);
+            let (cells, made) = match leave.rewound {
+                true => (&self.before, &self.made_before),
+                false => (&self.now, &self.made),
+            };
+            let mut stores = Vec::new();
             for cell in bits(planned.writes) {
                 let kind = leave.exit.kinds[cell].or(self.found.later[cell]);
-                let (int, float) = match leave.rewound {
-                    true => self.before[cell],
-                    false => self.now[cell],
-                };
-                let variable = match kind {
-                    Some(Kind::Bool | Kind::Int) => int,
-                    Some(Kind::Float) => float,
-                    _ => continue,
-                };
+                stores.extend(kind.and_then(|kind| Some((variable(kind, cells[cell])?, cell))));
+            }
+            if planned.makes {
+                let ids = made.ids.iter().take(leave.exit.ids).enumerate();
+                stores.extend(ids.map(|(at, id)| (*id, CELLS + at)));
+                for (number, alive) in leave.exit.made.iter().enumerate() {
+                    let Some(alive) = alive else { continue };
+                    let (id, members) = &made.objects[number];
+                    let first = id_word(number);
+                    stores.push((*id, first));
+                    for (slot, &kind) in alive.members.iter().enumerate() {
+                        stores.extend(
+                            variable(kind, members[slot]).map(|word| (word, first + 1 + slot)),
+                        );
+                    }
+                }
+            }
+            for (variable, at) in stores {
                 let word = self.b.use_var(variable);
                 self.b
                     .ins()
-                    .store(MemFlagsData::new(), word, cells, cell as i32 * 8);
+                    .store(MemFlagsData::new(), word, words, at as i32 * 8);
             }
             let left = self.b.use_var(self.budget);
             let left = self.b.ins().ishl_imm_u(left, 32);
@@ -1199,7 +1826,20 @@ impl<'h> Walk<'h, '_> {
             self.found.exits.push(leave.exit);
         }
         self.b.finalize(config);
-        Some(self.found)
+        Some(Walked {
+            found: self.found,
+            carried_on: self.carried_on,
+            refusals: self.refusals,
+        })
+    }
+}
+
+/// Which of the two variables of a value has its word, if it needs one.
+fn variable(kind: Kind, (int, float): (Variable, Variable)) -> Option<Variable> {
+    match kind {
+        Kind::Bool | Kind::Int => Some(int),
+        Kind::Float => Some(float),
+        _ => None,
     }
 }
 
@@ -1248,7 +1888,14 @@ impl<'h> Walk<'h, '_> {
                 self.write(frame, local, value);
                 self.clear(frame, src);
             }
-            I::Clear { reg } => self.clear(frame, reg),
+            I::Clear { reg } | I::UnsetLocal { local: reg } => self.clear(frame, reg),
+            I::UnsetPath { path } => {
+                let path = frame.body.paths.get(path.index()).ok_or(Refused::Here)?;
+                match (&path.base, path.steps.as_slice()) {
+                    (&PathBase::Register(local), []) => self.clear(frame, local),
+                    _ => return refused,
+                }
+            }
             I::ClearSet { registers } => {
                 for register in registers.iter() {
                     self.clear(frame, register);
@@ -1424,7 +2071,7 @@ impl<'h> Walk<'h, '_> {
             }
             I::FetchThis { dst } => {
                 let this = frame.this.ok_or(Refused::Here)?;
-                self.write(frame, dst, Known::bare(Kind::Object(this)));
+                self.write(frame, dst, Known::bare(this));
             }
             I::FetchProp {
                 dst,
@@ -1433,14 +2080,14 @@ impl<'h> Walk<'h, '_> {
                 is_this,
                 ..
             } => {
-                let (cell, _) = self.property(frame, path, Some((object, is_this)))?;
-                let value = self.get(cell)?;
+                let (place, _) = self.property(frame, path, Some((object, is_this)))?;
+                let value = self.fetch(place)?;
                 self.write(frame, dst, value);
             }
             I::IssetPath { dst, path } => {
-                let (cell, _) = self.property(frame, path, None)?;
-                let kind = self.get(cell)?.kind;
-                let answer = self.constant(kind != Kind::Null);
+                let (place, _) = self.property(frame, path, None)?;
+                let kind = self.look(place)?.kind;
+                let answer = self.constant(!matches!(kind, Kind::Null | Kind::Empty));
                 self.write(frame, dst, answer);
             }
             I::AssignProp {
@@ -1455,7 +2102,7 @@ impl<'h> Walk<'h, '_> {
             }
             I::AssignOpPath { op, dst, path, src } => {
                 let place = self.property(frame, path, None)?;
-                let (a, b) = (self.get(place.0)?, self.read(frame, src)?);
+                let (a, b) = (self.fetch(place.0)?, self.read(frame, src)?);
                 let result = self.binary(op, a, b)?;
                 let result = self.store(place, result)?;
                 self.write(frame, dst, result);
@@ -1468,20 +2115,24 @@ impl<'h> Walk<'h, '_> {
                 is_this,
             } => {
                 let place = self.property(frame, path, Some((object, is_this)))?;
-                let value = self.get(place.0)?;
+                let value = self.fetch(place.0)?;
                 let (new, result) = self.step_by_one(value, mode)?;
                 self.store(place, new)?;
                 self.write(frame, dst, result);
             }
-            I::CallMethod { site, dst, .. } => {
+            I::New { .. } => {
+                self.remember(frame, ip);
+                self.make(frame, ip)?;
+            }
+            I::CallMethod { site, dst, result } => {
                 let site = frame.body.method_sites[site.index()];
                 let receiver = match site.this {
                     true => frame.this.ok_or(Refused::Here)?,
-                    false => match self.read(frame, site.receiver)?.kind {
-                        Kind::Object(id) => id,
-                        _ => return refused,
-                    },
+                    false => self.read(frame, site.receiver)?.kind,
                 };
+                if self.class_of(receiver).is_none() {
+                    return refused;
+                }
                 self.remember(frame, ip);
                 self.prepare(frame, ip, Some(receiver))?;
                 for argument in &frame.body.site_arguments[site.argument_range()] {
@@ -1489,13 +2140,9 @@ impl<'h> Walk<'h, '_> {
                     let value = self.read(frame, register)?;
                     self.send(value)?;
                 }
-                return Ok(match self.call(frame, dst)? {
-                    Next::Following => {
-                        if site.receiver_taken && !site.this {
-                            self.clear(frame, site.receiver);
-                        }
-                        Next::Jump(site.after.index())
-                    }
+                let taken = (site.receiver_taken && !site.this).then_some(site.receiver);
+                return Ok(match self.call(frame, (dst, result), taken)? {
+                    Next::Following => Next::Jump(site.after.index()),
                     next => next,
                 });
             }
@@ -1504,6 +2151,7 @@ impl<'h> Walk<'h, '_> {
                 count,
                 dst,
                 by_copy,
+                result,
                 ..
             } => {
                 self.remember(frame, ip);
@@ -1516,14 +2164,15 @@ impl<'h> Walk<'h, '_> {
                         self.clear(frame, register);
                     }
                 }
-                return self.call(frame, dst);
+                return self.call(frame, (dst, result), None);
             }
             I::InitMethodCall { receiver, .. } => {
-                let Kind::Object(id) = self.read(frame, receiver)?.kind else {
+                let receiver = self.read(frame, receiver)?.kind;
+                if self.class_of(receiver).is_none() {
                     return refused;
-                };
+                }
                 self.remember(frame, ip);
-                self.prepare(frame, ip, Some(id))?;
+                self.prepare(frame, ip, Some(receiver))?;
             }
             I::InitStaticCall { .. } => {
                 self.remember(frame, ip);
@@ -1547,16 +2196,30 @@ impl<'h> Walk<'h, '_> {
                 self.send(value)?;
             }
             I::SendPath { path } => {
-                let (cell, _) = self.property(frame, path, None)?;
-                let value = self.get(cell)?;
+                let (place, _) = self.property(frame, path, None)?;
+                let value = self.fetch(place)?;
                 self.send(value)?;
             }
-            I::Call { dst, .. } => return self.call(frame, dst),
+            I::Call { dst, result } => return self.call(frame, (dst, result), None),
             I::ReceiveDefault { param, passed } => {
                 return Ok(match self.get(frame.base + param.index())?.kind {
                     Kind::Empty => Next::Following,
                     _ => Next::Jump(passed.index()),
                 });
+            }
+            // The default of a parameter, when it is not of the declared type.
+            // Nothing else is checked this way.
+            I::CheckType { local, .. } => {
+                let at = local.index();
+                if frame.depth == 0 || at >= frame.body.parameters.len() {
+                    return refused;
+                }
+                let takes = self.host.parameter(frame.function, at);
+                let value = self.read(frame, local)?;
+                let place = (frame.index, Some(at));
+                let value =
+                    self.fit_declared(value, takes.ok_or(Refused::Here)?, place, frame.this)?;
+                self.write(frame, local, value);
             }
             I::Return { .. } | I::ReturnNull if frame.depth > 0 => {
                 let returns = self
@@ -1564,11 +2227,15 @@ impl<'h> Walk<'h, '_> {
                     .callee(frame.function)
                     .ok_or(Refused::Here)?
                     .returns;
+                let mut from = None;
                 let value = match op {
                     I::Return { src } => {
+                        from = Some(src);
                         let value = self.read(frame, src)?;
                         match returns {
-                            Some(takes) => self.fit(value, takes)?,
+                            Some(takes) => {
+                                self.fit_declared(value, takes, (frame.index, None), frame.this)?
+                            }
                             None => value,
                         }
                     }
@@ -1580,7 +2247,7 @@ impl<'h> Walk<'h, '_> {
                         Known::bare(Kind::Null)
                     }
                 };
-                return Ok(Next::Return(value));
+                return Ok(Next::Return(value, from));
             }
             _ => return refused,
         }
