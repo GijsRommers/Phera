@@ -295,6 +295,9 @@ struct Exit {
 pub(super) struct Loop {
     /// Each object with where it was found; several places can hold the same.
     objects: Vec<(Source, u8)>,
+    /// One bit for each object that some register holds wherever the loop
+    /// stops, so that it cannot go in between.
+    kept: u32,
     proofs: Vec<Proof>,
     carried: Vec<Carried>,
     /// Whether it has a `new`.
@@ -434,8 +437,16 @@ impl Loop {
                 return None;
             }
         }
-        // An object must be held by more than the registers that change.
+        // An object must be held by more than the registers that change, or
+        // stay in one of them: `$query = $query->where($i)`.
+        let stays = |object: &Shared<Object>| {
+            bits(self.kept.into())
+                .any(|id| objects[id].is_some_and(|other| Shared::ptr_eq(other, object)))
+        };
         let changed = |object: &Shared<Object>| {
+            if stays(object) {
+                return 0;
+            }
             bits(self.writes & ((1 << REGISTERS) - 1))
                 .filter(|&cell| {
                     let value = host.register(Reg(cell as u16));
