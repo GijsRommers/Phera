@@ -35,10 +35,10 @@ use crate::calls::callback_binding::ArgumentBinding;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::frame_extras::Joined;
 use crate::calls::native_signature::{exact_types, native_type};
+use crate::calls::text_conversions::{join, joins, text_method};
 
+use crate::classes::MethodBody;
 use crate::classes::property_facts::PropertyFacts;
-use crate::classes::{Class, MethodBody};
-use crate::fast_values::{append_operand, plain_binary};
 use crate::{AccessPath, Vm};
 
 /// A class with any of these can answer a property access with PHP code.
@@ -240,27 +240,9 @@ impl Vm {
         let place = caller
             .map(|frame| frame.base() + other.index())
             .ok_or_else(|| internal_error!("text joined without a caller"))?;
-        let value = value.deref().clone();
-        // `$text .= $object` grows the text where it is. An integer has no
-        // room to grow in.
-        let grows = first
-            && destination == Some(other)
-            && matches!(
-                self.registers.one(place).as_slice(),
-                [Some(Value::String(_) | Value::InternedStr(_))]
-            );
-        if grows && let Some(mut text) = self.registers.take_defined(place) {
-            if append_operand(&mut text, &value) {
-                return Ok(text);
-            }
-            self.registers.put(place, text);
-        }
-        let joined = match (self.registers.one(place).as_slice(), first) {
-            ([Some(text)], true) => plain_binary(BinaryOp::Concat, text, &value),
-            ([Some(text)], false) => plain_binary(BinaryOp::Concat, &value, text),
-            _ => None,
-        };
-        joined.ok_or_else(|| internal_error!("text joined with another value"))
+        let how = (first, destination == Some(other));
+        join(&mut self.registers, place, how, &value.deref())
+            .ok_or_else(|| internal_error!("text joined with another value"))
     }
 
     /// `(string) $object` as the call it is.
@@ -273,35 +255,9 @@ impl Vm {
         let Value::Object(object) = self.read_root(source, Missing::Silent) else {
             return Ok(false);
         };
-        if object.lazy().is_some()
-            || object
-                .class
-                .cast(&object, phera_value::ObjectCast::String)
-                .is_some()
-        {
-            return Ok(false);
-        }
-        let method = object
-            .class
-            .as_any()
-            .downcast_ref::<Class>()
-            .and_then(|class| class.magic.as_ref()?.to_string.clone());
-        let Some(method) = method else {
+        let Some(function) = text_method(&self.code, &object) else {
             return Ok(false);
         };
-        let MethodBody::User(function) = method.body else {
-            return Ok(false);
-        };
-        // The compiler gives every `__toString` the return type `string`.
-        let first = self.code.facts(function).unit_first;
-        let unit = self.code.unit(first);
-        let returns = self.code.function(function).return_type;
-        if returns
-            .and_then(|ty| unit.types.get(ty.index()))
-            .is_none_or(|ty| ty.mask != phera_bytecode::TypeMask::STRING)
-        {
-            return Ok(false);
-        }
         let entered = self.enter_exact_method(function, &object, None, Some(destination))?;
         if entered && joined.is_some() {
             self.call_stack.current_extras_mut().joined = joined;
@@ -439,14 +395,6 @@ fn is_exact(value: &Value, parameter: &Param) -> bool {
         Value::Reference(_) => false,
         value => !by_ref && expected.intersects(native_type(value)),
     }
-}
-
-/// Whether `.` takes the value without a diagnostic or a setting.
-fn joins(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Int(_) | Value::InternedStr(_) | Value::String(_)
-    )
 }
 
 /// Whether a scalar becomes what `parameter` takes with no diagnostic.

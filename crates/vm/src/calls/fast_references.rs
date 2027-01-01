@@ -165,7 +165,9 @@ impl Machine<'_> {
 
     /// `$total += $n`, `$text .= $part` and `$n++` on a local that is a
     /// reference: the value comes into the local while the ordinary step
-    /// runs on it, which runs no PHP code, and goes back.
+    /// runs on it, which runs no PHP code, and goes back. Any other step
+    /// that found no plain values may have found an object to convert to
+    /// text.
     #[cold]
     #[inline(never)]
     pub(super) fn operate_through_reference<const GUARDED: bool>(
@@ -177,10 +179,10 @@ impl Machine<'_> {
             Instruction::AssignOp { local, src, .. }
             | Instruction::AssignOpTake { local, src, .. } => (local, Some(src)),
             Instruction::IncDecLocal { local, .. } => (local, None),
-            _ => return Step::Slow,
+            _ => return self.enter_text_conversion::<GUARDED>(instruction, position),
         };
         let Some(cell) = self.unconstrained_reference(position, local) else {
-            return Step::Slow;
+            return self.enter_text_conversion::<GUARDED>(instruction, position);
         };
         // The right operand would find the cell empty.
         if source

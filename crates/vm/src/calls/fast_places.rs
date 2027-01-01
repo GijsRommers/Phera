@@ -61,12 +61,17 @@ impl Machine<'_> {
         let scope = self.caller_scope_index(position);
         let (root, below) = match last_property {
             Some(at) => {
-                let PathStep::Property(name) = *steps.get(at)? else {
-                    return None;
-                };
                 let holder = steps.get(..at)?;
                 let object = self.resolve_target_object(position, path.base, holder, scope)?;
-                let (_, packed) = self.resolve_prop(position, &object, name, scope)?;
+                let packed = match *steps.get(at)? {
+                    PathStep::Property(name) => {
+                        self.resolve_prop(position, &object, name, scope)?.1
+                    }
+                    PathStep::DynamicProperty(name) => {
+                        self.resolve_computed_prop(position, &object, name, scope)?
+                    }
+                    _ => return None,
+                };
                 if !packed.is_plain_writable() {
                     return None;
                 }
