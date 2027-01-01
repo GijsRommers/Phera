@@ -266,6 +266,23 @@ fi
 echo "==> [3/4] Merging $((${#profraw_files[@]} + ${#web_files[@]})) profile files with $llvm_profdata"
 "$llvm_profdata" merge -o "$prof_data" "${profraw_files[@]}" \
     ${web_files[@]+"${web_files[@]/#/-weighted-input=$web_weight,}"}
+if [[ -z "$trainer" ]]; then
+    # With the JIT on, native code takes over the loops over numbers and lists,
+    # so the training never reaches the functions that run them without it. The
+    # compiler takes a function that never ran for cold and makes it small
+    # instead of fast. Without a record it compiles the function as usual.
+    untrained=(run_scalar_kernel exec_list_ops run_list_loop_typed unbox_into store_unboxed)
+    for name in "${untrained[@]}"; do
+        # A renamed function would become cold again without notice.
+        if ! "$llvm_profdata" show --function="$name" "$prof_data" | grep "$name" >/dev/null; then
+            echo "$name is not in the profile. Was it renamed? See untrained= in $0." >&2
+            exit 1
+        fi
+    done
+    "$llvm_profdata" merge --no-function="$(IFS='|'; echo "${untrained[*]}")" \
+        -o "$prof_data.kept" "$prof_data"
+    mv "$prof_data.kept" "$prof_data"
+fi
 "$llvm_profdata" show --topn=5 "$prof_data"
 
 # With the pages, more code counts as hot than LLVM expects of a program that
