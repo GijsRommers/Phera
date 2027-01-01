@@ -35,6 +35,10 @@ whole by [`loops`](src/loops/mod.rs). Tier 2 offers each one by itself, also in
 a function that it called, and asks for 96 rounds after the offer
 ([decision](../../docs/decisions/2027-01-01-tier-2-offers-long-number-loops-to-native-code.md)).
 
+The same goes for innermost loops with calls and properties. Those are offered
+after 64 rounds and calls, or in the first round when they ran long before
+([decision](../../docs/decisions/2027-01-01-b-loops-with-calls-are-offered-in-called-functions-too.md)).
+
 The VM tries the JIT at the existing cold tier transition. A candidate
 needs 16 entries at IP zero or two visits to a resumed IP, which is the start
 of a loop that has run for at least 64 rounds. The same thresholds apply to

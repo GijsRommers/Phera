@@ -205,6 +205,14 @@ pub(crate) const OFFER_AFTER: usize = 64;
 pub(crate) const WORTH_OFFERING: usize = 96;
 
 /// Which loop of a function: its place in `scalar_loops` or in `loop_offers`.
+#[cfg_attr(
+    not(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy)]
 pub(crate) enum OfferPlace {
     Numbers(usize),

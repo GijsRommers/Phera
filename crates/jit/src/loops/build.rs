@@ -298,45 +298,72 @@ fn target_of(op: &I) -> Option<usize> {
     )
 }
 
-/// Whether all instructions of the loop that starts at `ip` are `known`.
-fn has_only(body: &Function, ip: usize, known: fn(&I) -> bool) -> bool {
-    usize::from(body.registers) <= REGISTERS
-        && end_of(body, ip).is_some_and(|end| {
-            end - ip <= INSTRUCTIONS && body.instructions[ip..end].iter().all(known)
-        })
+/// Whether the loop from `ip` to `end` only calculates with local variables.
+fn calculates(body: &Function, ip: usize, end: usize) -> bool {
+    body.instructions[ip..end].iter().all(works_on_numbers)
 }
 
-/// Whether the loop that starts at `ip` has only instructions of the kinds that
-/// [`build`] knows. What it does with them depends on the values.
+/// Whether the loop that starts at `ip` has a way round with only instructions
+/// of the kinds that [`build`] knows. What it does with them depends on the
+/// values. The other ways end in the VM.
 pub fn may_take(body: &Function, ip: usize) -> bool {
-    has_only(body, ip, |op| {
-        works_on_numbers(op)
-            || matches!(
-                op,
-                I::Call { .. }
-                    | I::CallDirect { .. }
-                    | I::CallMethod { .. }
-                    | I::InitMethodCall { .. }
-                    | I::InitStaticCall { .. }
-                    | I::SendValue { .. }
-                    | I::SendLocal { .. }
-                    | I::SendTake { .. }
-                    | I::SendConst { .. }
-                    | I::SendPath { .. }
-                    | I::New { .. }
-                    | I::FetchThis { .. }
-                    | I::FetchProp { .. }
-                    | I::AssignProp { .. }
-                    | I::AssignOpPath { .. }
-                    | I::IncDecProp { .. }
-                    | I::IssetPath { .. }
-                    | I::UnsetPath { .. }
-                    | I::InstanceOfBranch { .. }
-                    | I::InstanceOfBranchIf { .. }
-                    | I::GuardBuiltin { .. }
-                    | I::BuiltinUnary { .. }
-            )
-    })
+    let Some(end) = end_of(body, ip).filter(|end| end - ip <= INSTRUCTIONS) else {
+        return false;
+    };
+    if usize::from(body.registers) > REGISTERS {
+        return false;
+    }
+    let mut reached = [0u64; INSTRUCTIONS / 64 + 1];
+    reached[0] = 1;
+    for (at, op) in body.instructions[ip..end].iter().enumerate() {
+        if reached[at / 64] >> (at % 64) & 1 == 0 || !is_known(op) {
+            continue;
+        }
+        if let Some(target) = target_of(op) {
+            if target == ip {
+                return true;
+            }
+            if target > ip && target < end {
+                let target = target - ip;
+                reached[target / 64] |= 1 << (target % 64);
+            }
+        }
+        if !matches!(op, I::Jump { .. } | I::IncLocalJump { .. }) {
+            reached[(at + 1) / 64] |= 1 << ((at + 1) % 64);
+        }
+    }
+    false
+}
+
+/// An instruction of a kind that [`build`] knows.
+fn is_known(op: &I) -> bool {
+    works_on_numbers(op)
+        || matches!(
+            op,
+            I::Call { .. }
+                | I::CallDirect { .. }
+                | I::CallMethod { .. }
+                | I::InitMethodCall { .. }
+                | I::InitStaticCall { .. }
+                | I::SendValue { .. }
+                | I::SendLocal { .. }
+                | I::SendTake { .. }
+                | I::SendConst { .. }
+                | I::SendPath { .. }
+                | I::New { .. }
+                | I::FetchThis { .. }
+                | I::FetchProp { .. }
+                | I::AssignProp { .. }
+                | I::AssignOpPath { .. }
+                | I::IncDecProp { .. }
+                | I::IssetPath { .. }
+                | I::UnsetPath { .. }
+                | I::InstanceOfBranch { .. }
+                | I::InstanceOfBranchIf { .. }
+                | I::GuardBuiltin { .. }
+                | I::BuiltinUnary { .. }
+                | I::NamespacedBuiltin { .. }
+        )
 }
 
 /// An instruction that only calculates with local variables, while those hold
@@ -399,7 +426,7 @@ pub(in super::super) fn build(
             I::CallMethod { .. } | I::CallDirect { .. } | I::Call { .. } | I::New { .. }
         )
     });
-    let whole = whole || !calls && !has_only(body, ip, works_on_numbers);
+    let whole = whole || !calls && !calculates(body, ip, end);
     // Each walk finds what is alive at the end of a round. The next one starts
     // with that, until nothing changes.
     let mut carry = Vec::new();

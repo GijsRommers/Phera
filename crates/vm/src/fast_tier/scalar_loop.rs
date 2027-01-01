@@ -162,8 +162,9 @@ pub(crate) fn offer_scalar_loop(
     ip: usize,
     scratch: &mut FastScratch,
     (t, v): (&mut Tags, &mut Bits),
-    mut work: usize,
+    work: usize,
 ) -> Option<(usize, usize)> {
+    let mut work = scratch.settled(work);
     let index = function.ops[ip].imm as usize;
     let sl = &function.scalar_loops[index];
     let mut budget = YIELD_AFTER_STEPS.saturating_sub(work).max(1);

@@ -1871,7 +1871,7 @@ impl<'a> Machine<'a> {
             // It used up the budget.
             Some(_) => true,
         };
-        self.code.offered(offered, long_enough);
+        self.code.offered(offered, native.is_some(), long_enough);
         let next = match native {
             None => position,
             Some(FastExit::Deopt {

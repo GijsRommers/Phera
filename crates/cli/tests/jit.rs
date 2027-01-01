@@ -342,6 +342,7 @@ fn loops_of_called_functions_agree_with_php() {
             "early",
             "grows",
             "holds",
+            "labels",
             "last",
             "nested",
             "thrown",

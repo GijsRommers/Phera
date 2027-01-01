@@ -217,6 +217,23 @@ function shared(Step $step, int $rounds): int
     return $sum + $alias;
 }
 
+// Strings that the caller and the function that is called made.
+function kind(int $value, string $odd): string { return $value % 2 === 0 ? 'even' : $odd; }
+
+function labels(Step $step, int $rounds): string
+{
+    $odd = strrev('ddo');
+    $last = '';
+    $sum = 0;
+    for ($i = 0; $i < $rounds; $i++) {
+        $last = kind($i, $odd);
+        if ($last === 'odd') {
+            $sum = $step->of($sum) + strlen($last);
+        }
+    }
+    return $last . $sum . $odd;
+}
+
 function drive(string $name, int $times): string
 {
     $step = new Step(1);
@@ -235,6 +252,7 @@ function drive(string $name, int $times): string
                 'early' => early($step, 5000, $rounds),
                 'grows' => grows($step, $rounds),
                 'kinds' => kinds($step, $rounds),
+                'labels' => labels($step, $rounds),
                 'shared' => shared(new Step(2), $rounds),
             };
         }
@@ -243,7 +261,7 @@ function drive(string $name, int $times): string
     return implode(' ', $seen) . " taken {$step->taken}";
 }
 
-foreach (['counted', 'down', 'unknown', 'last', 'outer', 'nested', 'around', 'catches', 'early', 'grows', 'kinds', 'shared'] as $name) {
+foreach (['counted', 'down', 'unknown', 'last', 'outer', 'nested', 'around', 'catches', 'early', 'grows', 'kinds', 'labels', 'shared'] as $name) {
     echo $name, ': ', drive($name, 12), "\n";
 }
 foreach ([5, 200, 1000] as $rounds) {
