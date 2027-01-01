@@ -97,8 +97,9 @@ catch (TypeError $e) { echo $e->getMessage(), "\n"; }
     }
 }
 
-/// Calls count as work. When that is spent, the loop goes on in native code
-/// after the pause, whatever the number of calls in a round.
+/// Calls count as work, and so do rounds that make none. When that is spent,
+/// the loop goes on in native code after the pause, whatever the number of
+/// calls in a round.
 #[test]
 fn loops_with_calls_stay_native_from_slice_to_slice() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,7 +123,12 @@ function direct() {
     for ($i = 0; $i < 300000; $i++) { $sum += twice($i); }
     return $sum;
 }
-echo methods(new Child), " ", direct(), "\n";
+function rarely() {
+    $sum = 0;
+    for ($i = 0; $i < 600000; $i++) { if ($i % 1000000 === 0) { $sum += twice(3); } $sum += $i & 3; }
+    return $sum;
+}
+echo methods(new Child), " ", direct(), " ", rarely(), "\n";
 "#,
     )
     .unwrap();
@@ -139,7 +145,7 @@ echo methods(new Child), " ", direct(), "\n";
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{log}");
         assert_eq!(out.stdout, oracle.stdout, "{log}");
-        for name in ["methods", "direct"] {
+        for name in ["methods", "direct", "rarely"] {
             // "jit exit loop methods @10 -> 10 work=65536"
             let exits: Vec<(&str, &str)> = log
                 .lines()
@@ -264,6 +270,36 @@ fn native_loops_take_over_only_plain_objects() {
             "writes_Nullable",
             "writes_Plain",
             "writes_Typed",
+        ],
+    );
+}
+
+/// A call or `new` on only some of the ways through a loop.
+#[test]
+fn native_loops_with_calls_after_conditions_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/calls-after-conditions.php"
+        ),
+        &[
+            "changed",
+            "either",
+            "gone",
+            "inside",
+            "matched",
+            "methods",
+            "mixed",
+            "onward",
+            "overflows",
+            "seen",
+            "skipped",
+            "some",
+            "stops",
+            "two",
+            "until",
+            "unused",
+            "variables",
         ],
     );
 }

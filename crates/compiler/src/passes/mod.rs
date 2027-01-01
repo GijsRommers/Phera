@@ -21,11 +21,11 @@ mod clear_sets;
 mod guard_layout;
 mod known_returns;
 mod object_liveness;
-mod operand_regs;
 mod scratch;
 mod walked_copies;
 pub use known_returns::return_type_proven;
 pub use scratch::string_scratch_dead;
 
-pub use operand_regs::visit as register_operands;
+pub(crate) use phera_bytecode::operands as operand_regs;
+pub use phera_bytecode::operands::visit as register_operands;
 pub(crate) mod word_lower;

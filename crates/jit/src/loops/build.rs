@@ -16,6 +16,7 @@ use phera_bytecode::{
 use phera_value::Value;
 
 use super::super::native::LoopCode;
+use super::temporaries::read_later;
 use super::*;
 
 /// A value and what is known about it. Kinds without a word have none.
@@ -635,16 +636,47 @@ impl<'h> Walk<'h, '_> {
     /// Jumps to a point that another jump leads to as well. When the two do
     /// not agree about the kinds, this one leaves the loop instead.
     fn jump_to(&mut self, join: &mut Join, target: usize, depth: usize) {
-        let agreed = self
-            .renames(&join.state)
-            .and_then(|renames| Some((renames, self.agree(&join.state, depth)?)));
+        if depth == 0 {
+            self.drop_temporaries(Some(&mut join.state), target);
+        }
+        let agreed = match self.renames(&join.state) {
+            None => Err("the objects".to_owned()),
+            Some(renames) => self.agree(&join.state, depth).map(|state| (renames, state)),
+        };
         match agreed {
-            Some((renames, state)) => {
+            Ok((renames, state)) => {
                 self.rename(&renames);
                 join.state = state;
                 self.b.ins().jump(join.block, &[]);
             }
-            None => self.leave(target),
+            Err(differs) => {
+                self.refusals
+                    .push(format!("one of two ways to @{target}: {differs}"));
+                self.leave(target);
+            }
+        }
+    }
+
+    /// Nothing reads what is left in some temporaries from `target` on. Those
+    /// become empty: all of them, or the ones that `other` has something else in.
+    fn drop_temporaries(&mut self, mut other: Option<&mut State>, target: usize) {
+        let (_, body) = self.host.running();
+        let plain =
+            |slot: Slot| !matches!(slot, Some(Kind::Object(_) | Kind::Made(_) | Kind::Other));
+        for cell in body.locals.len()..body.registers.into() {
+            let now = self.state.kinds[cell];
+            let there = other.as_ref().map(|other| other.kinds[cell]);
+            if there == Some(now)
+                || !plain(now)
+                || !there.is_none_or(plain)
+                || read_later(body, Reg(cell as u16), target)
+            {
+                continue;
+            }
+            self.state.kinds[cell] = Some(Kind::Empty);
+            if let Some(other) = &mut other {
+                other.kinds[cell] = Some(Kind::Empty);
+            }
         }
     }
 
@@ -728,13 +760,14 @@ impl<'h> Walk<'h, '_> {
 
     /// What holds at a point that two jumps lead to, with the numbers that
     /// `other` has for the made objects. [`Self::renames`] has compared those.
-    fn agree(&mut self, other: &State, depth: usize) -> Option<State> {
+    /// Otherwise what differs.
+    fn agree(&mut self, other: &State, depth: usize) -> Result<State, String> {
         let mut state = other.clone();
         if state.prepared != self.state.prepared
             || state.rewind != self.state.rewind
             || state.kinds.len() != self.state.kinds.len()
         {
-            return None;
+            return Err("the calls".to_owned());
         }
         state.calls = state.calls.max(self.state.calls);
         for cell in 0..state.kinds.len() {
@@ -751,10 +784,10 @@ impl<'h> Walk<'h, '_> {
                 // Registers of a callee are never seen outside. This one is
                 // of no use any more, unless something reads it after all.
                 _ if cell >= CELLS && depth > 0 => Some(Kind::Other),
-                _ => return None,
+                _ => return Err(format!("{a:?} and {b:?} in r{cell}")),
             };
         }
-        Some(state)
+        Ok(state)
     }
 
     /// The made objects that are alive between two rounds, numbered by the
@@ -785,6 +818,7 @@ impl<'h> Walk<'h, '_> {
 
     /// The end of a round.
     fn round(&mut self) {
+        self.drop_temporaries(None, self.start);
         let (carry, renames) = self.carry();
         let same = carry == self.carry;
         self.carried_on.get_or_insert(carry);
@@ -821,6 +855,7 @@ impl<'h> Walk<'h, '_> {
             || bits(writes).all(|cell| self.found.later[cell] == renamed(self.state.kinds[cell]));
         if !holds || !stays || !same {
             // Other kinds than the code is made for.
+            self.refusals.push("one of the ways round".to_owned());
             self.leave(self.start);
             return;
         }

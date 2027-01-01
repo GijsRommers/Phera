@@ -7,8 +7,8 @@
 use std::{collections::VecDeque, ops::Range};
 
 use phera_bytecode::{
-    BinaryOp, BuiltinFrame, BuiltinUnary, CallResult, CastKind, Constant, Function, Handler,
-    Instruction as I, Reg, Symbol, SymbolId, Type, TypeMask, UnaryOp,
+    BinaryOp, BuiltinFrame, BuiltinUnary, CastKind, Constant, Function, Handler, Instruction as I,
+    Reg, Symbol, SymbolId, Type, TypeMask, UnaryOp,
 };
 
 use crate::register_set::RegisterSet;
@@ -16,7 +16,7 @@ use crate::register_set::RegisterSet;
 use super::{
     direct_operands::{self, PathCopies},
     integer_operands::{dead_after, dead_after_jump},
-    operand_regs,
+    operand_regs::{self, stops},
     optimize::{BlockBoundaries, compact_nops, target},
 };
 
@@ -453,23 +453,6 @@ fn blocks(function: &Function) -> (Vec<Block>, Vec<usize>) {
     (blocks, at)
 }
 
-fn stops(instruction: I) -> bool {
-    matches!(
-        instruction,
-        I::Jump { .. }
-            | I::FinallyCall { .. }
-            | I::FinallyReturn { .. }
-            | I::Return { .. }
-            | I::ReturnChecked { .. }
-            | I::ReturnReference { .. }
-            | I::ReturnMissing
-            | I::ReturnNull
-            | I::GeneratorReturn { .. }
-            | I::Throw { .. }
-            | I::Exit { .. }
-    )
-}
-
 fn entries(handler: &Handler) -> impl Iterator<Item = usize> {
     handler
         .catch
@@ -531,44 +514,8 @@ fn live_at_entries(function: &Function, blocks: &[Block], at: &[usize]) -> Vec<R
 }
 
 fn read_before_write(function: &Function, instruction: I, reads: &mut RegisterSet) {
-    // These instructions replace the destination on every normal exit.
-    match instruction {
-        I::LoadConst { dst, .. }
-        | I::LoadInt { dst, .. }
-        | I::LoadBool { dst, .. }
-        | I::LoadNull { dst }
-        | I::Move { dst, .. }
-        | I::Unary { dst, .. }
-        | I::Cast { dst, .. }
-        | I::Binary { dst, .. }
-        | I::BinaryInt { dst, .. }
-        | I::InstanceOf { dst, .. }
-        | I::IssetLocal { dst, .. }
-        | I::NewArray { dst, .. }
-        | I::FetchThis { dst }
-        | I::BuiltinUnary { dst, .. }
-        | I::IncDecLocal { dst, .. }
-        | I::FetchIndex { dst, .. }
-        | I::FetchProp { dst, .. }
-        | I::FetchConstant { dst, .. }
-        | I::FetchClassName { dst, .. }
-        | I::FetchClassConstant { dst, .. }
-        | I::FetchNamedClassConstant { dst, .. }
-        | I::CallNativeDirect {
-            dst,
-            result: CallResult::Used,
-            ..
-        }
-        | I::CallDirect {
-            dst,
-            result: CallResult::Used,
-            ..
-        }
-        | I::Call {
-            dst,
-            result: CallResult::Used,
-        } => reads.remove(dst),
-        _ => {}
+    if let Some(dst) = operand_regs::overwrites(instruction) {
+        reads.remove(dst);
     }
     if !operand_regs::visit(function, instruction, |reg| reads.insert(reg), |_| {}) {
         reads.mark_all(function.registers);
@@ -866,7 +813,7 @@ fn transfer(function: &Function, constants: &Pool<'_>, facts: &mut [Fact], instr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use phera_bytecode::{ConstId, Target};
+    use phera_bytecode::{CallResult, ConstId, Target};
 
     fn function(instructions: Vec<I>, registers: u16) -> Function {
         Function {

@@ -48,6 +48,7 @@ mod function;
 mod ids;
 mod instruction;
 pub mod name_keys;
+pub mod operands;
 pub mod reflection;
 #[cfg(feature = "compiled-sequences")]
 pub mod sequences;

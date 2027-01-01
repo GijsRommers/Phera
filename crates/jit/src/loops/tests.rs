@@ -1,4 +1,6 @@
-use phera_bytecode::{BinaryOp, CallResult, FunctionId, Instruction as I, Target};
+use phera_bytecode::{
+    BinaryOp, CallResult, FunctionId, Instruction as I, MethodSite, MethodSiteId, NameId, Target,
+};
 
 use super::*;
 
@@ -140,6 +142,104 @@ fn vm(sum: Value, n: i64) -> Vm {
         reaches: vec![1, 2],
         frames_left: 1,
     }
+}
+
+/// `if ($i & 1) $sum += f($i);` and the same call after it: the temporary of
+/// the condition is empty after the first call and holds the bit without it.
+#[test]
+fn ways_that_differ_in_a_dead_temporary_come_together() {
+    let mut vm = vm(Value::Int(0), 100);
+    let mut code = vm.functions[0].instructions.to_vec();
+    let odd = I::BinaryInt {
+        op: BinaryOp::BitwiseAnd,
+        dst: Reg(3),
+        lhs: Reg(1),
+        rhs: 1,
+    };
+    let unless = I::BinaryIntBranch {
+        op: BinaryOp::Identical,
+        lhs: Reg(3),
+        rhs: 1,
+        target: Target(5),
+    };
+    code.splice(1..1, [odd, unless]);
+    vm.functions[0].instructions = code.into();
+    let (found, native) = build(&vm, 1, true, false).unwrap();
+    let left = found.run(&native, &vm, 1, 10_000).unwrap();
+    assert_eq!(left.ip, 9);
+    store(&mut vm, left);
+    assert_eq!((int(&vm, 0), int(&vm, 1)), (3 * 50 * 50 + 2 * 99 * 50, 100));
+}
+
+#[test]
+fn a_temporary_is_read_on_any_way_or_on_none() {
+    let take = |src| I::AssignTake {
+        local: Reg(0),
+        src: Reg(src),
+    };
+    let jump = |target| I::JumpIf {
+        condition: Reg(0),
+        target: Target(target),
+    };
+    let load = |dst| I::LoadInt {
+        dst: Reg(dst),
+        value: 1,
+    };
+    let after = |code: Vec<I>| super::temporaries::read_later(&function(4, code), Reg(2), 0);
+    let end = I::ReturnNull;
+    assert!(!after(vec![take(1), end]));
+    assert!(after(vec![take(1), take(2), end]));
+    assert!(!after(vec![load(2), take(2), end]));
+    // Either way out of the jump, and round and round.
+    assert!(after(vec![jump(3), load(2), I::Nop, take(2), end]));
+    assert!(after(vec![jump(2), take(2), load(2), end]));
+    assert!(!after(vec![jump(3), load(2), take(2), jump(0), end]));
+    // Past the end, or too far to look.
+    assert!(after(vec![I::Nop]));
+    let mut long = vec![I::Nop; 1000];
+    long.push(end);
+    assert!(after(long));
+
+    // A method call in one instruction, before the same one in several.
+    let call = I::CallMethod {
+        site: MethodSiteId(0),
+        dst: Reg(3),
+        result: CallResult::Used,
+    };
+    let send = I::SendTake {
+        src: Reg(2),
+        of_call: false,
+    };
+    for (code, read) in [
+        (vec![call, send, end, end], true),
+        (vec![call, end, end, take(2), end], true),
+        (vec![call, end, take(2), end], false),
+    ] {
+        let mut body = function(4, code);
+        body.method_sites = vec![MethodSite {
+            receiver: Reg(0),
+            method: NameId(0),
+            first_argument: 0,
+            arguments: 0,
+            after: Target(3),
+            receiver_taken: false,
+            this: false,
+        }];
+        assert_eq!(super::temporaries::read_later(&body, Reg(2), 0), read);
+    }
+
+    // What a `try` covers can go to its handler before it writes.
+    let mut body = function(4, vec![load(2), end, take(2), end]);
+    assert!(!super::temporaries::read_later(&body, Reg(2), 0));
+    body.handlers = vec![phera_bytecode::Handler {
+        start: Target(0),
+        end: Target(1),
+        catch: Some(Target(2)),
+        finally: None,
+        exception: Reg(3),
+        cleanup: Vec::new(),
+    }];
+    assert!(super::temporaries::read_later(&body, Reg(2), 0));
 }
 
 fn store(vm: &mut Vm, left: Left) {

@@ -10,6 +10,8 @@
 
 use phera_bytecode::{BinaryOp, Function, Instruction, PathBase, Reg, Target};
 
+pub(crate) use phera_bytecode::operands::{target, target_mut};
+
 use crate::passes::integer_operands::fuse_integer_operands;
 
 /// Offsets where a rewrite cannot assume the previous instruction ran.
@@ -160,38 +162,6 @@ fn boolean_result(instruction: Instruction) -> Option<Reg> {
         | Instruction::InLiteralArray { dst, .. }
         | Instruction::IssetLocal { dst, .. }
         | Instruction::IssetPath { dst, .. } => Some(dst),
-        _ => None,
-    }
-}
-
-/// Read the target of a control-flow instruction when it has one.
-pub(crate) fn target(instruction: &Instruction) -> Option<Target> {
-    let mut instruction = *instruction;
-    target_mut(&mut instruction).copied()
-}
-
-/// Expose the target operand for offset remapping after instruction removal.
-pub(crate) fn target_mut(instruction: &mut Instruction) -> Option<&mut Target> {
-    match instruction {
-        Instruction::BinaryIntBranch { target, .. }
-        | Instruction::BinaryIntBranchIf { target, .. }
-        | Instruction::BinaryBranch { target, .. }
-        | Instruction::BinaryBranchIf { target, .. }
-        | Instruction::InstanceOfBranch { target, .. }
-        | Instruction::InstanceOfBranchIf { target, .. }
-        | Instruction::DynamicInstanceOfBranch { target, .. }
-        | Instruction::DynamicInstanceOfBranchIf { target, .. }
-        | Instruction::Jump { target }
-        | Instruction::JumpIf { target, .. }
-        | Instruction::JumpIfNot { target, .. }
-        | Instruction::JumpIfNull { target, .. }
-        | Instruction::JumpIfNotNull { target, .. }
-        | Instruction::IncLocalJump { target, .. }
-        | Instruction::GuardBuiltin { call: target, .. } => Some(target),
-        Instruction::ReceiveDefault { passed, .. } => Some(passed),
-        Instruction::BindStatic { initialized, .. } => Some(initialized),
-        Instruction::FinallyCall { target, .. } => Some(target),
-        Instruction::IterNext { end, .. } | Instruction::IterNextKeyed { end, .. } => Some(end),
         _ => None,
     }
 }

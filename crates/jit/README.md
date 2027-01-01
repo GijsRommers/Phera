@@ -90,7 +90,9 @@ differ at entry the body is compiled again, at most eight times. Every entry
 proves which registers hold the same object, which function each call reaches
 from its scope, and the slot, type and visibility of each property. The body
 keeps the bytecode of its callees alive and holds no class, function number or
-address of a request. These loops are only compiled at run time. A package keeps the
+address of a request. Where two ways through the loop come together, each value
+has the same kind on both, or the loop stops there. Temporaries that nothing
+reads any more are left out of that and count as empty. These loops are only compiled at run time. A package keeps the
 regions described above.
 
 `new` in such a loop makes no object. The body keeps the values of its
