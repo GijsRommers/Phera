@@ -22,6 +22,7 @@ use crate::fast_tier::borrowed;
 use crate::fast_tier::foreach;
 use crate::fast_tier::inline;
 use crate::fast_tier::named_calls::{self, BoundNames, NamedCall};
+use crate::fast_tier::offers;
 use crate::fast_tier::{
     CALL_ASSIGNS, CALL_COPIES, CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE,
     CMP_NOT_IDENT, FastFunction, FastOp, MAX_ARGUMENTS, MethodCall, NEW_CLASS_CONST, NEW_CONCAT,
@@ -2245,6 +2246,15 @@ fn lower_body(
     .inline_calls(code);
     bound_names = bound_names.max(inlined.bound_names);
 
+    // Post-pass 1c: Offer the loops with calls to native code.
+    let loop_offers = offers::insert(
+        &mut ops,
+        &mut bc_ip,
+        &mut bc_to_fast,
+        local_count,
+        |start| native_takes(code.function(self_idx), start),
+    );
+
     // Post-pass 2: Extract unboxed `ScalarLoop` kernels and insert `EnterScalarLoop`.
     let scalar_loops = extract_scalar_loops(
         &mut ops,
@@ -2297,17 +2307,18 @@ fn lower_body(
     );
 
     // Last, as the passes above look for `EnterScalarLoop`.
-    let mut offers: Vec<Option<crate::fast_tier::HandOver>> = Vec::new();
-    offers.resize_with(scalar_loops.len(), Option::default);
+    let mut number_offers: Vec<Option<crate::fast_tier::HandOver>> = Vec::new();
+    number_offers.resize_with(scalar_loops.len(), Option::default);
     for (op, &start) in ops.iter_mut().zip(&bc_ip) {
         let index = op.imm as usize;
         if op.op == Op::EnterScalarLoop
             // One instruction is counted, without running the rounds.
             && scalar_loops[index].ops.len() > 1
-            && calculates(code.function(self_idx), start as usize)
+            && native_takes(code.function(self_idx), start as usize)
         {
-            op.op = Op::OfferScalarLoop;
-            offers[index] = Some(crate::fast_tier::HandOver::default());
+            op.op = Op::OfferLoop;
+            op.a = offers::OFFER_NUMBERS;
+            number_offers[index] = Some(crate::fast_tier::HandOver::default());
         }
     }
 
@@ -2363,20 +2374,21 @@ fn lower_body(
             bound_names,
             hand_over: has_native_loop(code.function(self_idx))
                 .then(crate::fast_tier::HandOver::default),
-            offers: offers.into_boxed_slice(),
+            offers: number_offers.into_boxed_slice(),
+            loop_offers: loop_offers.into_boxed_slice(),
         },
         direct_callees,
     ))
 }
 
-/// Whether native code takes the loop over numbers at `start` as a whole.
-fn calculates(function: &Function, start: usize) -> bool {
+/// Whether native code may take the loop at `start` as a whole.
+fn native_takes(function: &Function, start: usize) -> bool {
     #[cfg(all(
         feature = "runtime-jit",
         target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    return phera_jit::runtime_enabled() && phera_jit::loops::calculates(function, start);
+    return phera_jit::runtime_enabled() && phera_jit::loops::may_take(function, start);
     #[cfg(not(all(
         feature = "runtime-jit",
         target_pointer_width = "64",

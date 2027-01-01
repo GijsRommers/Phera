@@ -1685,7 +1685,7 @@ impl CodeTable {
         }
     }
 
-    /// Tier 2 offered a loop over numbers to native code, which `accepted` it
+    /// Tier 2 offered a loop to native code, which `accepted` it
     /// if it ran for long.
     #[cfg(all(
         feature = "runtime-jit",
@@ -1695,9 +1695,16 @@ impl CodeTable {
     pub(crate) fn offered(&self, offered: crate::fast_tier::stack::Offered, accepted: bool) {
         if let Some(crate::fast_tier::FastEntry::Compiled(fast)) =
             self.fast_tier.borrow().get(offered.function.index())
-            && let Some(Some(offer)) = fast.offers.get(offered.index)
         {
-            offer.done(accepted);
+            use crate::fast_tier::stack::OfferPlace;
+            match offered.place {
+                OfferPlace::Numbers(index) => {
+                    if let Some(offer) = &fast.offers[index] {
+                        offer.done(accepted);
+                    }
+                }
+                OfferPlace::Calls(index) => fast.loop_offers[index].done(accepted),
+            }
         }
     }
 

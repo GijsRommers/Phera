@@ -37,7 +37,7 @@ mod tests;
 mod text;
 
 pub(super) use build::build;
-pub use build::calculates;
+pub use build::may_take;
 use phera_bytecode::{Code, ConstId, Function, PathId, Reg, TypeMask};
 use phera_value::{ClassHandle, Object, Properties, Shared, Value};
 use std::rc::Rc;

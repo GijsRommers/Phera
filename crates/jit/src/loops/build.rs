@@ -298,47 +298,82 @@ fn target_of(op: &I) -> Option<usize> {
     )
 }
 
-/// Whether the loop that starts at `ip` only calculates with local variables,
-/// which [`build`] can compile as a whole while they hold numbers.
-pub fn calculates(body: &Function, ip: usize) -> bool {
+/// Whether all instructions of the loop that starts at `ip` are `known`.
+fn has_only(body: &Function, ip: usize, known: fn(&I) -> bool) -> bool {
     usize::from(body.registers) <= REGISTERS
         && end_of(body, ip).is_some_and(|end| {
-            end - ip <= INSTRUCTIONS
-                && body.instructions[ip..end].iter().all(|op| {
-                    matches!(
-                        op,
-                        I::Nop
-                            | I::LoadInt { .. }
-                            | I::LoadNull { .. }
-                            | I::LoadBool { .. }
-                            | I::LoadConst { .. }
-                            | I::AssignConst { .. }
-                            | I::Move { .. }
-                            | I::Assign { .. }
-                            | I::AssignTake { .. }
-                            | I::Clear { .. }
-                            | I::ClearSet { .. }
-                            | I::Unary { .. }
-                            | I::Cast { .. }
-                            | I::Binary { .. }
-                            | I::BinaryInt { .. }
-                            | I::AssignOp { .. }
-                            | I::AssignOpTake { .. }
-                            | I::IncDecLocal { .. }
-                            | I::IncLocalJump { .. }
-                            | I::Jump { .. }
-                            | I::JumpIf { .. }
-                            | I::JumpIfNot { .. }
-                            | I::JumpIfNull { .. }
-                            | I::JumpIfNotNull { .. }
-                            | I::BinaryBranch { .. }
-                            | I::BinaryBranchIf { .. }
-                            | I::BinaryIntBranch { .. }
-                            | I::BinaryIntBranchIf { .. }
-                            | I::IssetLocal { .. }
-                    )
-                })
+            end - ip <= INSTRUCTIONS && body.instructions[ip..end].iter().all(known)
         })
+}
+
+/// Whether the loop that starts at `ip` has only instructions of the kinds that
+/// [`build`] knows. What it does with them depends on the values.
+pub fn may_take(body: &Function, ip: usize) -> bool {
+    has_only(body, ip, |op| {
+        works_on_numbers(op)
+            || matches!(
+                op,
+                I::Call { .. }
+                    | I::CallDirect { .. }
+                    | I::CallMethod { .. }
+                    | I::InitMethodCall { .. }
+                    | I::InitStaticCall { .. }
+                    | I::SendValue { .. }
+                    | I::SendLocal { .. }
+                    | I::SendTake { .. }
+                    | I::SendConst { .. }
+                    | I::SendPath { .. }
+                    | I::New { .. }
+                    | I::FetchThis { .. }
+                    | I::FetchProp { .. }
+                    | I::AssignProp { .. }
+                    | I::AssignOpPath { .. }
+                    | I::IncDecProp { .. }
+                    | I::IssetPath { .. }
+                    | I::UnsetPath { .. }
+                    | I::InstanceOfBranch { .. }
+                    | I::InstanceOfBranchIf { .. }
+                    | I::GuardBuiltin { .. }
+                    | I::BuiltinUnary { .. }
+            )
+    })
+}
+
+/// An instruction that only calculates with local variables, while those hold
+/// numbers.
+fn works_on_numbers(op: &I) -> bool {
+    matches!(
+        op,
+        I::Nop
+            | I::LoadInt { .. }
+            | I::LoadNull { .. }
+            | I::LoadBool { .. }
+            | I::LoadConst { .. }
+            | I::AssignConst { .. }
+            | I::Move { .. }
+            | I::Assign { .. }
+            | I::AssignTake { .. }
+            | I::Clear { .. }
+            | I::ClearSet { .. }
+            | I::Unary { .. }
+            | I::Cast { .. }
+            | I::Binary { .. }
+            | I::BinaryInt { .. }
+            | I::AssignOp { .. }
+            | I::AssignOpTake { .. }
+            | I::IncDecLocal { .. }
+            | I::IncLocalJump { .. }
+            | I::Jump { .. }
+            | I::JumpIf { .. }
+            | I::JumpIfNot { .. }
+            | I::JumpIfNull { .. }
+            | I::JumpIfNotNull { .. }
+            | I::BinaryBranch { .. }
+            | I::BinaryBranchIf { .. }
+            | I::BinaryIntBranch { .. }
+            | I::BinaryIntBranchIf { .. }
+            | I::IssetLocal { .. }
+    )
 }
 
 /// Compiles the loop that starts at `ip` of the running function, with the
@@ -364,7 +399,7 @@ pub(in super::super) fn build(
             I::CallMethod { .. } | I::CallDirect { .. } | I::Call { .. } | I::New { .. }
         )
     });
-    let whole = whole || !calls && !calculates(body, ip);
+    let whole = whole || !calls && !has_only(body, ip, works_on_numbers);
     // Each walk finds what is alive at the end of a round. The next one starts
     // with that, until nothing changes.
     let mut carry = Vec::new();

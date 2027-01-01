@@ -325,6 +325,31 @@ fn native_loops_keep_objects_in_their_variables() {
     );
 }
 
+/// Native code goes on with a loop of a function that Tier 2 called, with all
+/// its callers waiting, and Tier 2 goes on after it.
+#[test]
+fn loops_of_called_functions_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/called-loops.php"
+        ),
+        &[
+            "Filled::make",
+            "counted",
+            "defaults",
+            "down",
+            "early",
+            "grows",
+            "holds",
+            "last",
+            "nested",
+            "thrown",
+            "unknown",
+        ],
+    );
+}
+
 /// Tier 2 leaves a long loop that only calculates to native code, and goes on
 /// where that stops.
 #[test]
