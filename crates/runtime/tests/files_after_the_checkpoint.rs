@@ -480,3 +480,151 @@ async fn files_are_included_from_every_place() {
     )
     .await;
 }
+
+/// Tells every warning and error with its place and the calls around it. Left
+/// out are three things in which Phera differs from PHP wherever a file comes
+/// from: the line that a failed `include` has in the trace of its own warning,
+/// the default `include_path`, and the words of a `ParseError`.
+const TELLING: &str = "function told($frames) { $told = '';
+        foreach ($frames as $f) $told .= ' '.$f['function'].'@'.basename($f['file'] ?? '-').':'.($f['line'] ?? 0)
+            .(isset($f['args']) ? '('.count($f['args']).')' : '');
+        return str_replace(__DIR__.'/', '', $told); }
+    function caught(Throwable $e) { return get_class($e).' '.($e instanceof ParseError ? '' : $e->getMessage()).' '
+        .basename($e->getFile()).':'.$e->getLine().told($e->getTrace()); }
+    set_error_handler(function ($code, $text, $file, $line) {
+        $frames = array_slice(debug_backtrace(), 1);
+        if (str_starts_with($text, 'include(') && $frames[0]['function'] === 'include') array_shift($frames);
+        $text = str_replace(__DIR__.'/', '', explode(' (include_path', $text)[0]);
+        echo \"[$text \", basename($file), \":$line\", told($frames), \"]\\n\";
+        return true; });";
+
+#[tokio::test]
+async fn an_included_file_fails_at_its_own_line() {
+    let dir = site(
+        TELLING,
+        "spl_autoload_register(function ($class) use ($n) {
+             $file = $class === 'Shared' ? \"Shared\".($n % 2) : $class;
+             echo \"($file) \";
+             include __DIR__.\"/$file.php\";
+         });
+         function load($file) { return include $file; }
+         register_shutdown_function(function () { echo 'shutdown ', count(get_included_files()) - 9, \"\\n\"; });
+         echo load(__DIR__.'/warns.php'), \"\\n\";
+         foreach (['divides', 'broken', 'divides'] as $file) {
+             try { load(__DIR__.\"/$file.php\"); } catch (Error $e) { echo caught($e), \"\\n\"; }
+         }
+         var_dump(load(__DIR__.'/gone.php'));
+         for ($i = 0; $i < 2; $i++) {
+             try { new Throws; } catch (Exception $e) { echo caught($e), ' ', class_exists('Half', false), \"\\n\"; }
+         }
+         echo load(__DIR__.'/maybe.php'), load(__DIR__.'/maybe.php'), ' ', Maybe::V, ' ',
+             (new Shared)->from(), \"\\n\";
+         if ($n === 3) new Exits;
+         echo implode(',', array_slice(array_map('basename', get_included_files()), 9)), \"\\n\";",
+        &[
+            ("warns.php", "\necho $nowhere;\nreturn implode(',', [__LINE__, basename(__FILE__), basename(__DIR__) === basename(getcwd())]);"),
+            ("divides.php", "\n\n$zero = 0;\nreturn 1 % $zero;"),
+            ("broken.php", "\n\n$x = ;"),
+            ("Throws.php", "\nif (!class_exists('Half', false)) { class Half {} }\nthrow new Exception('half');"),
+            ("maybe.php", "if (!class_exists('Maybe', false)) {
+                 if ($GLOBALS['n'] === 2) { class Maybe extends Part1 { const V = __LINE__; } }
+                 else { class Maybe { const V = __LINE__; } }
+                 return 'new';
+             }"),
+            ("Shared0.php", "class Shared { public $a = 1; function from() { return basename(__FILE__).$this->a; } }"),
+            ("Shared1.php", "class Shared { public $b = 1; public $a = 2; function from() { return basename(__FILE__).$this->a; } }"),
+            ("Exits.php", "class Unused {} echo 'bye '; exit(0); class Exits {}"),
+        ],
+    );
+    let page = |kind: &str, last: &str| {
+        let undefined = "[Undefined variable $nowhere warns.php:2 include@index.php:6(1) load@index.php:8(1)]\n3,warns.php,1\n";
+        let divides = "DivisionByZeroError Modulo by zero divides.php:4 include@index.php:6 load@index.php:10(1)\n";
+        let half = "(Throws) Exception half Throws.php:3 include@index.php:4 {closure:index.php:1}@index.php:14(1) 1\n";
+        format!(
+            "{undefined}{divides}ParseError  broken.php:3 load@index.php:10(1)\n{divides}\
+             [include(gone.php): Failed to open stream: No such file or directory index.php:6 load@index.php:12(1)]\n\
+             [include(): Failed opening 'gone.php' for inclusion index.php:6 load@index.php:12(1)]\n\
+             bool(false)\n{half}{half}{kind}\n{last}"
+        )
+    };
+    let files = "warns.php,divides.php,Throws.php,maybe.php";
+    check(
+        &dir,
+        [
+            &page(
+                "new1 3 (Shared1) Shared1.php2",
+                &format!("{files},Shared1.php\nshutdown 5\n"),
+            ),
+            &page(
+                "new1 2 (Shared0) Shared0.php1",
+                &format!("{files},Shared0.php\nshutdown 5\n"),
+            ),
+            &page("new1 3 (Shared1) Shared1.php2", "(Exits) bye shutdown 6\n"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_that_changes_or_disappears_is_noticed() {
+    let dir = site(
+        TELLING,
+        "spl_autoload_register(function ($class) { include __DIR__.\"/$class.php\"; });
+         function load($file) { return include $file; }
+         for ($i = 0; $i < 2; $i++) echo json_encode(load(__DIR__.'/value.php')), \"\\n\";
+         try { echo (new Model)->name, \"\\n\"; } catch (Error $e) { echo caught($e), \"\\n\"; }",
+        &[],
+    );
+    let root = dir.path();
+    let write = |name: &str, code: &str| std::fs::write(root.join(name), code).unwrap();
+    let gone = |file: &str, place: &str| {
+        format!(
+            "[include({file}): Failed to open stream: No such file or directory {place}]\n\
+             [include(): Failed opening '{file}' for inclusion {place}]\n"
+        )
+    };
+    let missing = format!(
+        "{0}false\n{0}false\n{1}Error Class \"Model\" not found index.php:4\n",
+        gone("value.php", "index.php:2 load@index.php:3(1)"),
+        gone(
+            "Model.php",
+            "index.php:1 {closure:index.php:1}@index.php:4(1)"
+        ),
+    );
+    for freq in ["0", "1"] {
+        let worker = Runtime::new()
+            .with_startup_ini(vec![("opcache.revalidate_freq".into(), freq.into())])
+            .web_worker(0);
+        for step in 0..4 {
+            let there = step != 2;
+            if there {
+                write("value.php", &format!("<?php return 'value {step}';"));
+                write(
+                    "Model.php",
+                    &format!("<?php class Model {{ public $name = 'model {step}'; }}"),
+                );
+            } else {
+                std::fs::remove_file(root.join("value.php")).unwrap();
+                std::fs::remove_file(root.join("Model.php")).unwrap();
+            }
+            if freq == "1" {
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            }
+            let expected = if there {
+                format!("\"value {step}\"\n\"value {step}\"\nmodel {step}\n")
+            } else {
+                missing.clone()
+            };
+            if let Some(php) = php(root, 1) {
+                assert_eq!(php, expected, "PHP, step {step}");
+            }
+            for _ in 0..3 {
+                assert_eq!(
+                    answer(&worker, root, 1).await,
+                    expected,
+                    "step {step}, {freq}"
+                );
+            }
+        }
+    }
+}
