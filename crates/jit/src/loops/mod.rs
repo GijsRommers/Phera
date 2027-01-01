@@ -31,6 +31,7 @@
 //! ```
 
 mod build;
+mod temporaries;
 #[cfg(test)]
 mod tests;
 

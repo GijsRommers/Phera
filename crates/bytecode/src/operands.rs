@@ -1,9 +1,9 @@
 //! Register reads and possible writes of emitted bytecode.
 
-use phera_bytecode::{Function, Instruction, PathBase, PathId, Reg, Step};
+use crate::{CallResult, Function, Instruction, PathBase, PathId, Reg, Step, Target};
 
 /// The path operand of an instruction that walks one, if any.
-pub(crate) fn path_operand(instruction: Instruction) -> Option<PathId> {
+pub fn path_operand(instruction: Instruction) -> Option<PathId> {
     match instruction {
         Instruction::Fetch { path, .. }
         | Instruction::FetchIndex { path, .. }
@@ -274,4 +274,98 @@ pub fn visit(
         }
     }
     true
+}
+
+/// The register that `instruction` replaces on every normal exit.
+pub fn overwrites(instruction: Instruction) -> Option<Reg> {
+    use Instruction as I;
+    match instruction {
+        I::LoadConst { dst, .. }
+        | I::LoadInt { dst, .. }
+        | I::LoadBool { dst, .. }
+        | I::LoadNull { dst }
+        | I::Move { dst, .. }
+        | I::Unary { dst, .. }
+        | I::Cast { dst, .. }
+        | I::Binary { dst, .. }
+        | I::BinaryInt { dst, .. }
+        | I::InstanceOf { dst, .. }
+        | I::IssetLocal { dst, .. }
+        | I::NewArray { dst, .. }
+        | I::FetchThis { dst }
+        | I::BuiltinUnary { dst, .. }
+        | I::IncDecLocal { dst, .. }
+        | I::FetchIndex { dst, .. }
+        | I::FetchProp { dst, .. }
+        | I::FetchConstant { dst, .. }
+        | I::FetchClassName { dst, .. }
+        | I::FetchClassConstant { dst, .. }
+        | I::FetchNamedClassConstant { dst, .. }
+        | I::CallNativeDirect {
+            dst,
+            result: CallResult::Used,
+            ..
+        }
+        | I::CallDirect {
+            dst,
+            result: CallResult::Used,
+            ..
+        }
+        | I::Call {
+            dst,
+            result: CallResult::Used,
+        } => Some(dst),
+        _ => None,
+    }
+}
+
+/// Read the target of a control-flow instruction when it has one.
+pub fn target(instruction: &Instruction) -> Option<Target> {
+    let mut instruction = *instruction;
+    target_mut(&mut instruction).copied()
+}
+
+/// Expose the target operand for offset remapping after instruction removal.
+pub fn target_mut(instruction: &mut Instruction) -> Option<&mut Target> {
+    match instruction {
+        Instruction::BinaryIntBranch { target, .. }
+        | Instruction::BinaryIntBranchIf { target, .. }
+        | Instruction::BinaryBranch { target, .. }
+        | Instruction::BinaryBranchIf { target, .. }
+        | Instruction::InstanceOfBranch { target, .. }
+        | Instruction::InstanceOfBranchIf { target, .. }
+        | Instruction::DynamicInstanceOfBranch { target, .. }
+        | Instruction::DynamicInstanceOfBranchIf { target, .. }
+        | Instruction::Jump { target }
+        | Instruction::JumpIf { target, .. }
+        | Instruction::JumpIfNot { target, .. }
+        | Instruction::JumpIfNull { target, .. }
+        | Instruction::JumpIfNotNull { target, .. }
+        | Instruction::IncLocalJump { target, .. }
+        | Instruction::GuardBuiltin { call: target, .. } => Some(target),
+        Instruction::ReceiveDefault { passed, .. } => Some(passed),
+        Instruction::BindStatic { initialized, .. } => Some(initialized),
+        Instruction::FinallyCall { target, .. } => Some(target),
+        Instruction::IterNext { end, .. } | Instruction::IterNextKeyed { end, .. } => Some(end),
+        _ => None,
+    }
+}
+
+/// Whether the next instruction can only be reached in another way.
+pub fn stops(instruction: Instruction) -> bool {
+    use Instruction as I;
+    matches!(
+        instruction,
+        I::Jump { .. }
+            | I::FinallyCall { .. }
+            | I::FinallyReturn { .. }
+            | I::Return { .. }
+            | I::ReturnChecked { .. }
+            | I::ReturnReference { .. }
+            | I::ReturnMissing
+            | I::ReturnNull
+            | I::GeneratorReturn { .. }
+            | I::Throw { .. }
+            | I::Exit { .. }
+    )
 }
