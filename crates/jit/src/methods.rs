@@ -1,21 +1,9 @@
 //! Only complete positional calls with a live integer leaf can stay in a
 //! loop. All other method initializers end the region at the VM handoff.
-use super::{BinaryOp, CallResult, I, Plan, Reg, bit};
+use super::{BinaryOp, CallResult, I, Plan, Reg};
 
 pub(super) fn init(op: &I) -> bool {
     matches!(op, I::InitMethodCall { .. } | I::InitStaticCall { .. })
-}
-
-pub(super) fn locals(sends: &[I]) -> u32 {
-    let mut mask = 0;
-    for op in sends.iter().take(8) {
-        match op {
-            I::SendLocal { local } => mask |= bit(*local).unwrap_or_default(),
-            I::SendConst { .. } => (),
-            _ => break,
-        }
-    }
-    mask
 }
 
 pub struct ScalarCall {
@@ -109,10 +97,8 @@ pub fn method_operand(op: BinaryOp, rhs: i32) -> Option<i64> {
 
 impl Plan<'_> {
     pub(super) fn needs_method_leaf(&self) -> bool {
-        self.layout.projection.is_some()
-            || self.layout.inputs.iter().any(|&(ip, op)| {
-                init(&op)
-                    && scalar_call(&self.ops[ip - self.start..]).is_some_and(|c| c.arg.is_some())
-            })
+        self.layout.inputs.iter().any(|&(ip, op)| {
+            init(&op) && scalar_call(&self.ops[ip - self.start..]).is_some_and(|c| c.arg.is_some())
+        })
     }
 }

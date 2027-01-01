@@ -24,18 +24,11 @@ use cache::Cache;
 pub use cache::Dispatch;
 mod counter;
 pub use counter::Counter;
-mod expression;
-pub use expression::cached_return;
-mod lookup;
 pub mod loops;
 mod lower;
 mod methods;
-mod projection;
 pub use methods::{method_operand, scalar_call, this_call};
-pub use projection::{Projected, Projection};
-mod multi;
 mod snapshot;
-pub use multi::{Argument, fold_operations, forwarded_argument};
 pub use snapshot::Snapshot;
 mod native;
 pub use native::live_code;
@@ -213,21 +206,13 @@ struct Layout {
     // Instructions with loop-invariant reads from the current request.
     inputs: Vec<(usize, I)>,
     calls: Vec<(FunctionId, Leaf)>,
-    fold: Option<multi::Fold>,
-    expression: Option<expression::Expression>,
-    projection: Option<Projection>,
-    lookup: Option<lookup::Lookup>,
-    // Either an invariant dimension key or an optional argument default.
+    // An invariant dimension key.
     literal_input: Option<I>,
     method: Option<(MethodSiteId, Method)>,
-    // A single Move immediately returned by value may transfer a counted
-    // input. Other moves must guard their source as scalar.
-    return_only: bool,
     iteration: Option<snapshot::Iteration>,
     append: Option<append::Append>,
     empty_end: Option<usize>,
     effect: Option<usize>,
-    arguments: u32,
     // The work that the calls in one round of a loop count for.
     round_calls: u32,
 }
@@ -265,66 +250,54 @@ impl<'a> Plan<'a> {
     // Tier 2 already fuses counter-only loops, including adjacent increments.
     // Crossing the native boundary also breaks up surrounding nested loops.
     fn worth_compiling(&self, packaged: bool) -> bool {
-        // The VM already fuses method preparation with sends and entry.
-        // Only a substantial prefix can repay a separate runtime transition.
-        if self.layout.effect.is_some() && self.ops.last().is_some_and(methods::init) {
-            return packaged || self.ops.len() - self.skipped.count_ones() as usize >= 5;
-        }
-        packaged && self.layout.effect.is_some()
-            || self.layout.expression.is_some()
-            || self.layout.projection.is_some()
-            || self.layout.fold.is_some()
-            || self.layout.return_only
-            || self.ops.iter().enumerate().any(|(i, op)| {
-                // A loop's terminating comparison alone cannot amortize
-                // runtime compilation. A forward branch can skip VM work.
-                match op {
-                    I::ReceiveDefault { .. } => return packaged,
-                    I::InstanceOfBranch { target, .. }
-                    | I::InstanceOfBranchIf { target, .. }
-                    | I::JumpIf { target, .. }
-                    | I::JumpIfNot { target, .. }
-                    | I::JumpIfNull { target, .. }
-                    | I::JumpIfNotNull { target, .. }
-                    | I::BinaryBranch { target, .. }
-                    | I::BinaryBranchIf { target, .. }
-                    | I::BinaryIntBranch { target, .. }
-                    | I::BinaryIntBranchIf { target, .. } => {
-                        return packaged || target.index() > self.start + i;
-                    }
-                    _ => {}
+        self.ops.iter().enumerate().any(|(i, op)| {
+            // A loop's terminating comparison alone cannot amortize
+            // runtime compilation. A forward branch can skip VM work.
+            match op {
+                I::ReceiveDefault { .. } => return packaged,
+                I::InstanceOfBranch { target, .. }
+                | I::InstanceOfBranchIf { target, .. }
+                | I::JumpIf { target, .. }
+                | I::JumpIfNot { target, .. }
+                | I::JumpIfNull { target, .. }
+                | I::JumpIfNotNull { target, .. }
+                | I::BinaryBranch { target, .. }
+                | I::BinaryBranchIf { target, .. }
+                | I::BinaryIntBranch { target, .. }
+                | I::BinaryIntBranchIf { target, .. } => {
+                    return packaged || target.index() > self.start + i;
                 }
-                matches!(
-                    op,
-                    I::AppendLocal { .. }
-                        | I::FetchThis { .. }
-                        | I::New { .. }
-                        | I::IterStart { .. }
-                        | I::IterNext { .. }
-                        | I::IterNextKeyed { .. }
-                        | I::FetchNamedClassConstant { .. }
-                        | I::FetchClassConstant { .. }
-                        | I::InstanceOf { .. }
-                        | I::IssetLocal { .. }
-                        | I::IssetPath { .. }
-                        | I::Fetch { .. }
-                        | I::AssignProp { .. }
-                        | I::Binary { .. }
-                        | I::BinaryInt { .. }
-                        | I::AssignOp { .. }
-                        | I::AssignOpTake { .. }
-                        | I::FetchIndex { .. }
-                        | I::FetchProp { .. }
-                        | I::CallNativeDirect { .. }
-                        | I::GuardBuiltin { .. }
-                        | I::NamespacedBuiltin { .. }
-                        | I::BuiltinUnary { .. }
-                        | I::CallDirect { .. }
-                        | I::InitMethodCall { .. }
-                        | I::InitStaticCall { .. }
-                        | I::CallMethod { .. }
-                )
-            })
+                _ => {}
+            }
+            matches!(
+                op,
+                I::AppendLocal { .. }
+                    | I::FetchThis { .. }
+                    | I::IterStart { .. }
+                    | I::IterNext { .. }
+                    | I::IterNextKeyed { .. }
+                    | I::FetchNamedClassConstant { .. }
+                    | I::FetchClassConstant { .. }
+                    | I::InstanceOf { .. }
+                    | I::IssetLocal { .. }
+                    | I::IssetPath { .. }
+                    | I::Fetch { .. }
+                    | I::Binary { .. }
+                    | I::BinaryInt { .. }
+                    | I::AssignOp { .. }
+                    | I::AssignOpTake { .. }
+                    | I::FetchIndex { .. }
+                    | I::FetchProp { .. }
+                    | I::CallNativeDirect { .. }
+                    | I::GuardBuiltin { .. }
+                    | I::NamespacedBuiltin { .. }
+                    | I::BuiltinUnary { .. }
+                    | I::CallDirect { .. }
+                    | I::InitMethodCall { .. }
+                    | I::InitStaticCall { .. }
+                    | I::CallMethod { .. }
+            )
+        })
     }
 
     #[cfg(test)]
@@ -365,39 +338,6 @@ impl<'a> Plan<'a> {
         {
             return Ok(p);
         }
-        if start == 0
-            && matches!(
-                code.first(),
-                Some(I::ReceiveDefault { .. } | I::LoadConst { .. })
-            )
-            && let Some(p) = lookup::plan(code)
-        {
-            return Ok(p);
-        }
-        if start == 0
-            && code.len() <= 12
-            && let Some(p) = multi::Fold::plan(code, resolve.is_some())
-        {
-            return Ok(p);
-        }
-        if start == 0
-            && code.len() <= 14
-            && matches!(
-                code.first(),
-                Some(I::CallMethod { .. } | I::InitStaticCall { .. })
-            )
-            && let Some(p) = Projection::plan(code)
-        {
-            return Ok(p);
-        }
-        if start == 0
-            && code.len() <= 12
-            && let Some(p) = expression::Expression::plan(code, method)
-            // Unsupported paths can still have a valid default-argument prefix.
-            && package.is_none_or(|f| p.layout.inputs.iter().all(|&(_, op)| !complex_dimension(f, op)))
-        {
-            return Ok(p);
-        }
         let iteration = match code.get(start) {
             Some(I::IterNext { iter, .. } | I::IterNextKeyed { iter, .. }) => {
                 if !code[..start]
@@ -422,34 +362,7 @@ impl<'a> Plan<'a> {
         let mut end = start;
         let mut backedge = false;
         let mut dimension = false;
-        // A class operand may be copied into a fresh temporary first.
-        // Read the original for the guard while still materializing the
-        // copy for the VM, including its counted owner. A terminal return
-        // rules out any backedge bypassing the move.
-        let class_copy = match code.as_ref() {
-            [
-                I::Move { src, dst: tmp },
-                I::InstanceOf { src: r, dst, class },
-                I::Return { .. },
-                ..,
-            ] if start == 0 && r == tmp => Some(I::InstanceOf {
-                src: *src,
-                dst: *dst,
-                class: *class,
-            }),
-            [
-                I::Move { src, dst: tmp },
-                I::FetchClassConstant { class, dst, name },
-                I::Return { .. },
-                ..,
-            ] if start == 0 && class == tmp => Some(I::FetchClassConstant {
-                class: *src,
-                dst: *dst,
-                name: *name,
-            }),
-            _ => None,
-        };
-        'region: for &op in code
+        for &op in code
             .get(start..)
             .ok_or((start, "entry outside bytecode"))?
             .iter()
@@ -519,11 +432,6 @@ impl<'a> Plan<'a> {
                 break;
             }
             let bit = |r| bit(r).ok_or((end, "register outside scalar window"));
-            let op = if end == 1 {
-                class_copy.unwrap_or(op)
-            } else {
-                op
-            };
             let mut input = false;
             let mut branch = None;
             let (reads, writes) = match op {
@@ -540,11 +448,6 @@ impl<'a> Plan<'a> {
                 ),
                 I::LoadConst { dst, .. } | I::AssignConst { local: dst, .. } => {
                     input = true;
-                    (0, bit(dst)?)
-                }
-                I::Move { dst, src } if end == 0 && class_copy.is_some() => {
-                    input = true;
-                    invariant |= bit(src)?;
                     (0, bit(dst)?)
                 }
                 I::Move { dst, src } if matches!(code.get(end+1), Some(I::IterStart{src:array,..}) if *array==dst) =>
@@ -632,106 +535,13 @@ impl<'a> Plan<'a> {
                         }
                         (receiver | call.arg.map_or(Ok(0), bit)?, bit(call.dst)?)
                     } else {
-                        // Prepare only after committing the prefix. Never
-                        // fetch an argument ahead of method resolution.
-                        layout.arguments = methods::locals(&code[end + 1..]);
-                        (receiver | layout.arguments, 0)
-                    }
-                }
-                // Only enter at the initializer. A prefix ending before a
-                // named call must retain its old resume point, including
-                // all argument evaluation, even on an undefined local.
-                I::InitCall { .. } if packaged && end == 0 => {
-                    layout.arguments = methods::locals(&code[1..]);
-                    if layout.arguments == 0 {
+                        // The VM prepares the call.
                         break;
                     }
-                    (layout.arguments, 0)
-                }
-                I::NewArray { dst, .. } if packaged && end == 0 => (bit(dst)?, 0),
-                I::New { .. } => {
-                    // Only positional local/constant sends. The VM rechecks
-                    // the live class and constructor at the allocation edge.
-                    let mut reads = 0;
-                    let sends = &code[end + 1..];
-                    let Some(count) = sends
-                        .iter()
-                        .take(5)
-                        .position(|op| matches!(op, I::Call { .. }))
-                    else {
-                        // Keep a preceding branch even when only the VM
-                        // can evaluate the constructor on its slow arm.
-                        if targets != 0 {
-                            break;
-                        }
-                        return Err((end, "constructor call limit"));
-                    };
-                    // The allocation helper excludes Throwable. At worker
-                    // scan time, avoid scheduling a prefix just to transfer
-                    // both arms of a conditional throw back to the VM.
-                    if resolve.is_none()
-                        && matches!(&sends[count..], [I::Call { dst, .. }, I::Throw { source }, ..] if dst == source)
-                    {
-                        return Err((end, "throw construction"));
-                    }
-                    for arg in &sends[..count] {
-                        match *arg {
-                            I::SendLocal { local } => reads |= bit(local)?,
-                            I::SendConst { .. } => {}
-                            _ if targets != 0 => break 'region,
-                            _ => return Err((end, "complex constructor arguments")),
-                        }
-                    }
-                    layout.arguments = reads;
-                    (reads, 0)
                 }
                 I::ReceiveDefault { param, passed } => {
                     branch = Some(passed);
                     (bit(param)?, 0)
-                }
-                // Only admit ordinary indexed paths. All key expressions
-                // have already run. The VM owns copy-on-write, key
-                // conversion, object access and any pending destructors.
-                I::AssignPath { path, src } if packaged && start == 0 && targets == 0 => {
-                    use phera_bytecode::{PathBase, Step};
-                    let path = package
-                        .and_then(|f| f.paths.get(path.index()))
-                        .ok_or((end, "missing store path"))?;
-                    let (base, keys) = match (path.base, path.steps.as_slice()) {
-                        (PathBase::Register(r), keys) => (bit(r)?, keys),
-                        (PathBase::This { .. }, [Step::Property(_), keys @ ..]) => (0, keys),
-                        _ => break,
-                    };
-                    let [key] = keys else { break };
-                    let index = match *key {
-                        Step::Index(reg) => bit(reg)?,
-                        Step::Append => 0,
-                        _ => break,
-                    };
-                    layout.arguments = base | index | bit(src)?;
-                    (layout.arguments, 0)
-                }
-                I::AssignProp {
-                    is_this: false,
-                    object,
-                    src,
-                    ..
-                } if packaged && start == 0 && targets == 0 => {
-                    layout.arguments = bit(src)?;
-                    (bit(object)? | layout.arguments, 0)
-                }
-                // A store is a terminal effect. The VM commits the prefix
-                // before trying the write at this exact IP.
-                I::AssignProp {
-                    is_this: true, src, ..
-                } => {
-                    // A constructor often starts directly at a property
-                    // initializer. Check its incoming value before asking
-                    // the VM to validate the receiver and writable site.
-                    if package.is_some_and(constructor) {
-                        layout.arguments = bit(src)?;
-                    }
-                    (layout.arguments, 0)
                 }
                 I::Jump { target } => {
                     branch = Some(target);
@@ -986,19 +796,7 @@ impl<'a> Plan<'a> {
                 backedge |= target.index() <= end && target.index() >= start;
             }
             end += 1;
-            if backedge
-                || methods::init(&op) && !input
-                || guard_call == Some(end)
-                || matches!(
-                    op,
-                    I::AssignProp { .. }
-                        | I::AssignPath { .. }
-                        | I::New { .. }
-                        | I::IterStart { .. }
-                        | I::InitCall { .. }
-                        | I::NewArray { .. }
-                )
-            {
+            if backedge || guard_call == Some(end) || matches!(op, I::IterStart { .. }) {
                 break;
             }
         }
@@ -1064,35 +862,15 @@ impl<'a> Plan<'a> {
         if invariant & layout.writes != 0 {
             return Err((end, "region mutates an invariant input"));
         }
-        let terminal_effect = end > start
-            && (methods::init(&code[end - 1]) && input_mask & (1 << (end - 1 - start)) == 0
-                || matches!(
-                    code[end - 1],
-                    I::AssignProp { .. }
-                        | I::AssignPath { .. }
-                        | I::New { .. }
-                        | I::IterStart { .. }
-                        | I::InitCall { .. }
-                        | I::NewArray { .. }
-                ));
+        let terminal_effect = end > start && matches!(code[end - 1], I::IterStart { .. });
         if terminal_effect {
             layout.effect = Some(end - 1);
         }
         // A taken branch may return or enter an interpreter-only arm.
         // Fallthrough always resumes at the first unexecuted instruction.
-        // Preserve the full call at this boundary. In particular do not
-        // consume a receiver or send a literal twice on a VM slow path.
-        let call_prefix = packaged
-            && end > start
-            && layout.writes != 0
-            && matches!(
-                code.get(end),
-                Some(I::CallMethod { .. } | I::InitCall { .. })
-            );
         if end >= code.len()
             || !backedge
                 && !terminal_effect
-                && !call_prefix
                 && !iteration
                 && targets == 0
                 && !matches!(
@@ -1116,15 +894,6 @@ impl<'a> Plan<'a> {
         // a tiny fragment immediately before returning to the caller.
         if !backedge && (start == end || (!iteration && start != 0 && end - start < 4)) {
             return Err((end, "short scalar prefix"));
-        }
-        if start == 0
-            && !backedge
-            && end - skipped.count_ones() as usize == 1
-            && let I::Return { src } = code[end]
-        {
-            layout.return_only = matches!(code[0],
-                I::FetchProp { dst, .. } | I::CallMethod { dst, .. } |
-                I::LoadConst {dst, ..} | I::Move {dst, ..} if dst == src);
         }
         if backedge {
             let method = layout.method.map_or(0, |(_, method)| match method.kind {
@@ -1151,17 +920,10 @@ impl<'a> Plan<'a> {
 }
 
 impl Layout {
-    fn lookup_exit(&self) -> Option<LookupExit> {
-        if self.lookup.is_some() {
-            Some(LookupExit::Read)
-        } else if self
-            .method
+    /// The region starts with a guarded `isset()` of a method.
+    fn predicate(&self) -> bool {
+        self.method
             .is_some_and(|(_, m)| matches!(m.kind, MethodKind::Isset { .. }))
-        {
-            Some(LookupExit::Predicate)
-        } else {
-            None
-        }
     }
 
     #[cfg(test)]
@@ -1182,7 +944,9 @@ impl Layout {
         property: impl FnMut(usize, I) -> Option<Value>,
         method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
     ) -> Option<Window> {
-        self.load_guarded(None, slots, constants, property, method, &|_| None)
+        let mut window = Window::default();
+        self.load_into(&mut window, (slots, constants), property, method)?;
+        Some(window)
     }
 
     #[inline]
@@ -1196,13 +960,7 @@ impl Layout {
             I::LoadConst { constant, .. } | I::AssignConst { constant, .. } => {
                 duplicate_for_return(constants.get(constant.index())?)?
             }
-            I::Move { src, .. } => match slots.get(src.index())? {
-                Some(value) => duplicate_for_return(value)?,
-                None if self.expression.is_some() => {
-                    expression::Expression::missing(self.literal_input?, src, constants)?
-                }
-                None => return None,
-            },
+            I::Move { src, .. } => duplicate_for_return(slots.get(src.index())?.as_ref()?)?,
             I::LoadInt { value, .. } => Value::Int(value.into()),
             I::LoadBool { value, .. } => Value::Bool(value),
             I::LoadNull { .. } => Value::Null,
@@ -1210,42 +968,15 @@ impl Layout {
         })
     }
 
-    #[cfg(test)]
-    fn load_guarded(
-        &self,
-        function: Option<&Function>,
-        slots: &[Option<Value>],
-        constants: &[Value],
-        property: impl FnMut(usize, I) -> Option<Value>,
-        method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
-        project: &impl Fn(Projection) -> Option<Projected>,
-    ) -> Option<Window> {
-        let mut window = Window::default();
-        self.load_into(
-            &mut window,
-            function,
-            (slots, constants),
-            property,
-            method,
-            project,
-        )?;
-        Some(window)
-    }
-
     // Fill the caller's single window in place. Passing it by value across
     // guard, cache and VM boundaries copies two full arrays per short call.
     fn load_into(
         &self,
         w: &mut Window,
-        function: Option<&Function>,
         (slots, constants): (&[Option<Value>], &[Value]),
         mut property: impl FnMut(usize, I) -> Option<Value>,
         method: &impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
-        project: &impl Fn(Projection) -> Option<Projected>,
     ) -> Option<()> {
-        if let Some(lookup) = self.lookup {
-            return lookup.prepare(w, function?, &self.inputs, slots, constants, property);
-        }
         let mut method_input = if let Some((site, expected)) = self.method {
             let (actual, value) = method(site)?;
             if actual.receiver != expected.receiver || actual.after != expected.after {
@@ -1283,18 +1014,12 @@ impl Layout {
                 return None;
             }
             w.set(r, original);
-            if w.tags[r] >= STRING {
-                if self.writes & (1 << r) != 0 {
-                    return None;
-                }
-                if self.return_only && self.inputs.is_empty() {
-                    w.retained[0] = Some(duplicate_for_return(slots[r].as_ref()?)?);
-                }
+            if w.tags[r] >= STRING && self.writes & (1 << r) != 0 {
+                return None;
             }
         }
         for (i, &(_, input)) in self.inputs.iter().enumerate() {
             let value = match input {
-                _ if self.fold.is_some() => property(i, input)?,
                 I::InitStaticCall { .. } | I::InitMethodCall { .. } => {
                     let v = property(i, input)?;
                     if !matches!(v, Value::Int(_)) {
@@ -1331,25 +1056,9 @@ impl Layout {
                 _ => self.literal_or_move(input, slots, constants)?,
             };
             w.stage(i, value)?;
-            if self
-                .expression
-                .is_some_and(|expr| expr.decided(w.tags[REGS + i]))
-            {
-                break;
-            }
-        }
-        if let Some(call) = self.projection {
-            w.bind(project(call)?)?;
         }
         Some(())
     }
-}
-
-/// Only pure lookups can hand a completed return straight to the VM.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LookupExit {
-    Read,
-    Predicate,
 }
 
 /// A completed prefix, including register writes through the instruction
@@ -1359,7 +1068,8 @@ pub struct Exit {
     /// Last completed counter call, before any guard or budget exit.
     pub counter: Option<i64>,
     append: Option<append::Append>,
-    pub lookup: Option<LookupExit>,
+    /// The region started with a guarded `isset()` of a method.
+    pub predicate: bool,
     pub cursor: Option<usize>,
     pub effect: bool,
     pub trace: bool,
@@ -1426,10 +1136,9 @@ impl Cache {
         request: Request<'_>,
         property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
         method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
-        project: impl Fn(Projection) -> Option<Projected>,
     ) -> Option<Exit> {
         let mut exit = Exit::default();
-        self.run_into(&mut exit, dispatch, request, property, method, project)?;
+        self.run_into(&mut exit, dispatch, request, property, method)?;
         Some(exit)
     }
 
@@ -1440,10 +1149,8 @@ impl Cache {
         request: Request<'_>,
         property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
         method: impl Fn(MethodSiteId) -> Option<(Method, Option<Value>)>,
-        project: impl Fn(Projection) -> Option<Projected>,
     ) -> Option<()> {
         let Request {
-            function,
             code,
             ip,
             slots,
@@ -1476,11 +1183,9 @@ impl Cache {
             }
             let Some(()) = b.layout.load_into(
                 window,
-                function,
                 (slots, constants),
                 |i, op| property(b.layout.inputs[i].0, op, Some(b.slots[i])).map(|(_, v)| v),
                 &method,
-                &project,
             ) else {
                 self.miss(index);
                 return None;
@@ -1506,7 +1211,6 @@ impl Cache {
             let mut offsets = [u16::MAX; INPUTS];
             plan.layout.load_into(
                 window,
-                function,
                 (slots, constants),
                 |i, op| {
                     let (offset, value) = property(plan.layout.inputs[i].0, op, None)?;
@@ -1514,7 +1218,6 @@ impl Cache {
                     Some(value)
                 },
                 &method,
-                &project,
             )?;
             self.defer(index, false);
             let timer = trace.then(Instant::now);
@@ -1555,7 +1258,7 @@ impl Cache {
         if trace {
             eprintln!("jit exit {name} @{ip} -> {next} work={work}");
         }
-        let lookup = body.layout.lookup_exit();
+        let predicate = body.layout.predicate();
         let writes = body.layout.writes;
         let append = body.layout.append;
         let counter = body.layout.method.and_then(|(_, method)| {
@@ -1568,7 +1271,7 @@ impl Cache {
         } else if cached {
             self.hit(index);
         }
-        exit.lookup = lookup;
+        exit.predicate = predicate;
         exit.counter = counter;
         exit.append = append;
         exit.ip = next;
@@ -1667,9 +1370,6 @@ impl Cache {
 }
 
 pub struct Request<'a> {
-    /// Metadata for guarded property and parameter paths. Standalone
-    /// register-only requests may omit it.
-    pub function: Option<&'a Function>,
     pub snapshot: Option<Snapshot<'a>>,
     pub code: &'a Code,
     pub ip: usize,
@@ -1711,8 +1411,6 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
         false,
         |_, op, _| property(op).map(|v| (0, v)),
         |_, _| None,
-        |_, _, _| false,
-        |_, _| None,
     )?;
     result.filter(|exit| exit.append.is_none())
 }
@@ -1748,18 +1446,14 @@ pub fn run_guarded<'a>(
     packaged_only: bool,
     property: impl Fn(usize, I, Option<u16>) -> Option<(u16, Value)>,
     method: impl Fn(MethodSiteId, Option<&Code>) -> Option<(Method, Option<Value>)>,
-    forward: impl Fn(I, &Code, bool) -> bool,
-    project: impl Fn(Projection, Option<&Code>) -> Option<Projected>,
 ) -> Option<&'a mut Exit> {
-    #[cfg(not(target_os = "linux"))]
-    let _ = forward;
     if request.budget > u32::MAX as usize || tier_two_walks(&request) {
         return None;
     }
     let exit = result.insert(Exit::default());
     #[cfg(target_os = "linux")]
     if aot::installed() {
-        if aot::run(exit, &request, &property, &method, &forward, &project).is_some() {
+        if aot::run(exit, &request, &property, &method).is_some() {
             return Some(exit);
         }
         if packaged_only || !runtime_enabled() {
@@ -1780,7 +1474,6 @@ pub fn run_guarded<'a>(
                 request,
                 property,
                 |site| method(site, None),
-                |call| project(call, None),
             )
         })
         .ok()??;
@@ -1930,42 +1623,12 @@ fn runtime_candidate(f: &Function) -> bool {
     }
     // A standalone property fetch or an early branch over a VM call is
     // cheaper in Tier 1. Packaged entries still support these operations.
-    if plan.layout.expression.is_none()
-        && let I::Fetch { path, .. } = code[0]
+    if let I::Fetch { path, .. } = code[0]
         && f.paths
             .get(path.index())
             .is_some_and(|p| !matches!(p.base, phera_bytecode::PathBase::Register(_)))
     {
         return false;
-    }
-    if let Some(expr) = plan.layout.expression {
-        // Tier 1 already combines the null test with an element fetch
-        // and appends short strings in place. Pay for a runtime transition
-        // only for a longer chain. Register dimensions retain their
-        // existing entry policy and packaged bodies need no compilation.
-        if plan
-            .layout
-            .inputs
-            .iter()
-            .any(|&(_, op)| complex_dimension(f, op))
-        {
-            return false;
-        }
-        let n = plan.layout.inputs.len();
-        return match expr.kind {
-            expression::Kind::Concat => n >= 4,
-            _ => {
-                n >= 3
-                    || plan.layout.inputs.iter().any(|&(_, op)| {
-                        let I::Fetch { path, .. } = op else {
-                            return false;
-                        };
-                        let p = &f.paths[path.index()];
-                        matches!(p.base, phera_bytecode::PathBase::Register(_))
-                            || p.steps.len() >= 4
-                    })
-            }
-        };
     }
     // Avoid repeatedly probing an input the host can never supply or
     // retrying code generation for an unsupported scalar operation.
@@ -1973,7 +1636,7 @@ fn runtime_candidate(f: &Function) -> bool {
         if plan.skipped & (1 << i) != 0 {
             continue;
         }
-        if plan.layout.fold.is_none() && complex_dimension(f, op) {
+        if complex_dimension(f, op) {
             return false;
         }
         if let I::Binary { op, .. }

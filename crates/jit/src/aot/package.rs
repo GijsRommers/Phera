@@ -2,8 +2,7 @@
 //! index, position-independent text, fixed footer. Checksums diagnose
 //! corruption. The trust boundary is executing the file itself.
 use super::{
-    Application, CURRENT, Entry, Inlining, Program, Stats, Text, body, compile, key, plan,
-    scalar_leaves,
+    Application, CURRENT, Entry, Program, Stats, Text, body, compile, key, plan, scalar_leaves,
 };
 use phera_aot::{AotImage, ImageInput, blake2b_128};
 use std::fs::File;
@@ -12,10 +11,10 @@ use std::sync::Arc;
 
 const SELF: &str = "/proc/self/exe";
 const MAGIC: &[u8; 8] = b"PHERA-AO";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const ARCH: u32 = if cfg!(target_arch = "x86_64") { 1 } else { 2 };
 const FOOTER: usize = 56;
-const ROW: usize = 24 + 2 * super::INPUTS;
+const ROW: usize = 16 + 2 * super::INPUTS;
 
 fn footer(image: &[u8], index: &[u8], text: &[u8]) -> [u8; FOOTER] {
     let mut footer = [0; FOOTER];
@@ -152,12 +151,6 @@ fn bind(
     let mut entries = super::HashMap::with_capacity(index.len() / ROW);
     let mut previous = None;
     let mut leaves = super::HashMap::new();
-    // A native transition for a single literal load after class declarations
-    // costs more than leaving it with the VM. Keep the emitted image identical
-    // for the control and validate every row, including duplicate keys.
-    let filter = image.mode() == phera_bytecode::facts::BuildMode::Strict
-        && std::env::var_os("PHERA_AOT_DECLARATIONS").is_none();
-    let mut skipped = Vec::new();
     for row in index.as_chunks::<ROW>().0 {
         let number = |at: usize| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
         let (id, ordinal, ip, offset) = (
@@ -176,21 +169,10 @@ fn bind(
         let method = super::specialize(image.files(), &unit, id, ordinal, |target| {
             image.load_unit(target).ok()
         });
-        let target = if number(20) != 0 {
-            let other = image.load_unit(number(16)).map_err(|e| e.to_string())?;
-            Some((other, number(20) as usize))
-        } else {
-            None
-        };
-        let callee = target
-            .as_ref()
-            .map(|(u, n)| body(u, *n).ok_or("invalid forwarding target"))
-            .transpose()?;
-        let rewritten = callee.and_then(|t| super::strict::inline(f, t));
-        let plan = plan(&unit, f, ip, targets, method.as_ref(), rewritten.as_ref())
+        let plan = plan(&unit, f, ip, targets, method.as_ref())
             .map_err(|(_, reason)| format!("invalid native plan: {reason}"))?;
-        let slots = std::array::from_fn(|i| u16::from_le_bytes([row[24 + 2 * i], row[25 + 2 * i]]));
-        let method_guard = method
+        let slots = std::array::from_fn(|i| u16::from_le_bytes([row[16 + 2 * i], row[17 + 2 * i]]));
+        let target = method
             .as_ref()
             .filter(|m| plan.layout.method.is_some_and(|(id, _)| id == m.site))
             .map(|m| m.target.clone());
@@ -200,27 +182,12 @@ fn bind(
             offset,
             layout: plan.layout,
             slots,
-            target: callee.map(|f| f.instructions.clone()).or(method_guard),
-            inlining: match rewritten.as_ref().zip(target.as_ref()) {
-                Some((code, (callee, n)))
-                    if super::guarded::checked_ints(&unit, f, code, callee, *n) =>
-                {
-                    Inlining::ProvenInts
-                }
-                Some(_) => Inlining::CheckSignature,
-                None => Inlining::None,
-            },
+            target,
         };
         let key = key(&f.instructions, ip);
         if entries.insert(key, entry).is_some() {
             return Err("duplicate native entry".into());
         }
-        if filter && ordinal == 0 && ip != 0 && super::literal_return(f, ip).is_some() {
-            skipped.push(key);
-        }
-    }
-    for key in skipped {
-        entries.remove(&key);
     }
     Ok(entries)
 }

@@ -42,68 +42,6 @@ fn slot(i: usize) -> Pair<i32> {
 }
 
 impl Lower<'_> {
-    fn expression(&mut self, expr: super::expression::Expression, inputs: &[Scalar], getter: bool) {
-        use super::expression::Kind;
-        let first = inputs[0];
-        let dst = expr.dst;
-        match expr.kind {
-            Kind::Isset { any } => {
-                let mut present = self
-                    .b
-                    .ins()
-                    .icmp_imm_s(IntCC::NotEqual, first.tag, NULL as i64);
-                for input in &inputs[1..] {
-                    let other = self
-                        .b
-                        .ins()
-                        .icmp_imm_s(IntCC::NotEqual, input.tag, NULL as i64);
-                    present = if any {
-                        self.b.ins().bor(present, other)
-                    } else {
-                        self.b.ins().band(present, other)
-                    };
-                }
-                let bits = self.b.ins().uextend(I64, present);
-                self.set(dst, BOOL, bits);
-            }
-            Kind::Coalesce => {
-                let found = self
-                    .b
-                    .ins()
-                    .icmp_imm_s(IntCC::NotEqual, first.tag, NULL as i64);
-                let tag = self.b.ins().select(found, first.tag, inputs[1].tag);
-                let bits = self.b.ins().select(found, first.bits, inputs[1].bits);
-                self.put(dst, Pair { tag, bits }, UNDEF);
-            }
-            Kind::Concat => {
-                let mut n = self.int(0);
-                for input in inputs {
-                    let string = self
-                        .b
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, input.tag, STRING as i64);
-                    self.guard(string);
-                    let bytes = self
-                        .b
-                        .ins()
-                        .ushr_imm_s(input.bits, i64::from(super::LENGTH_SHIFT));
-                    n = self.b.ins().iadd(n, bytes);
-                }
-                if getter {
-                    let remaining = self.b.use_var(self.budget);
-                    let fits = self
-                        .b
-                        .ins()
-                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
-                    self.guard(fits);
-                    let remaining = self.b.ins().iadd_imm_s(remaining, -1);
-                    self.b.def_var(self.budget, remaining);
-                }
-                self.set(dst, INT, n);
-            }
-        }
-    }
-
     fn append(&mut self, ops: &[I], batch: super::append::Append) -> Option<()> {
         let super::append::Append {
             array,
@@ -223,14 +161,6 @@ impl Lower<'_> {
             .ins()
             .brif(ok, next, &[], self.exit, &[resume.into()]);
         self.b.switch_to_block(next);
-    }
-
-    fn require_defined(&mut self, mask: u32) {
-        for reg in indices(mask) {
-            let tag = self.get(Reg(reg as u16)).tag;
-            let present = self.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
-            self.guard(present);
-        }
     }
 
     fn require(&mut self, r: Reg, expected: u64) -> Value {
@@ -449,56 +379,6 @@ impl Lower<'_> {
         ))
     }
 
-    // Two-bit operations come from the verified live leaf. Keep all
-    // arguments and the full budget intact until the last guard passes.
-    fn fold(&mut self, fold: super::multi::Fold, input: Scalar) {
-        let remaining = self.b.use_var(self.budget);
-        let fits = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
-        self.guard(fits);
-        // An integer input describes an arithmetic body. Every other
-        // input is the verified, staged argument of an identity leaf.
-        let encoded = input.bits;
-        let projected = self.b.create_block();
-        let arithmetic = self.b.create_block();
-        let finish = self.b.create_block();
-        let counted = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, input.tag, INT as i64);
-        self.b.ins().brif(counted, projected, &[], arithmetic, &[]);
-        self.b.switch_to_block(projected);
-        self.put(fold.dst, input, STRING);
-        self.b.ins().jump(finish, &[]);
-        self.b.switch_to_block(arithmetic);
-        let mut acc = self.require(fold.args[0], INT);
-        for (i, &arg) in fold.args[1..fold.count].iter().enumerate() {
-            let x = self.require(arg, INT);
-            let op = self.b.ins().ushr_imm_s(encoded, (2 * i) as i64);
-            let subtract = self.b.ins().band_imm_s(op, 1);
-            let multiply = self.b.ins().band_imm_s(op, 2);
-            let (sum, add_over) = self.b.ins().sadd_overflow(acc, x);
-            let (diff, sub_over) = self.b.ins().ssub_overflow(acc, x);
-            let (product, mul_over) = self.b.ins().smul_overflow(acc, x);
-            let linear = self.b.ins().select(subtract, diff, sum);
-            let over = self.b.ins().select(subtract, sub_over, add_over);
-            let over = self.b.ins().select(multiply, mul_over, over);
-            let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
-            self.guard(ok);
-            acc = self.b.ins().select(multiply, product, linear);
-        }
-        self.set(fold.dst, INT, acc);
-        self.b.ins().jump(finish, &[]);
-        self.b.switch_to_block(finish);
-        let remaining = self.b.ins().iadd_imm_s(remaining, -1);
-        self.b.def_var(self.budget, remaining);
-        for i in indices(fold.moved) {
-            self.literal(Reg(i as u16), UNDEF, 0);
-        }
-    }
-
     fn increment(&mut self, local: Reg, delta: i64) -> (Value, Value) {
         let old = self.require(local, INT);
         let step = self.int(delta);
@@ -643,71 +523,9 @@ pub(super) fn emit(
         l.b.switch_to_block(blocks[offset]);
         let next = blocks[offset + 1];
         if offset == 0
-            && let Some(lookup) = plan.layout.lookup
-        {
-            match lookup {
-                super::lookup::Lookup::Default { dst, fallback, .. } => {
-                    let hit =
-                        l.b.ins()
-                            .icmp_imm_s(IntCC::NotEqual, inputs[0].tag, UNDEF as i64);
-                    l.put(dst, inputs[0], UNDEF);
-                    l.put(fallback, inputs[1], UNDEF);
-                    let yes = l.int(plan.ops.len() as i64);
-                    let no = l.int(plan.ops.len() as i64 + 1);
-                    let ip = l.b.ins().select(hit, yes, no);
-                    l.b.ins().jump(l.exit, &[ip.into()]);
-                }
-                super::lookup::Lookup::EmptyLoop { local } => {
-                    let absent =
-                        l.b.ins()
-                            .icmp_imm_s(IntCC::Equal, inputs[0].tag, NULL as i64);
-                    l.guard(absent);
-                    l.put(local, inputs[1], UNDEF);
-                    l.leave(plan.ops.len());
-                }
-            }
-            continue;
-        }
-        if offset == 0
             && let Some(batch) = plan.layout.append
         {
             l.append(plan.ops, batch)?;
-            continue;
-        }
-        if offset == 0
-            && let Some(expr) = plan.layout.expression
-        {
-            l.expression(expr, &inputs, plan.layout.method.is_some());
-            l.b.ins().jump(next, &[]);
-            continue;
-        }
-        if offset == 0
-            && let Some(projection) = plan.layout.projection
-        {
-            let remaining = l.b.use_var(l.budget);
-            let fits =
-                l.b.ins()
-                    .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, projection.cost());
-            l.guard(fits);
-            let source = l.load(ptr, REGS);
-            let op = l.load(ptr, REGS + 1);
-            let call =
-                l.b.ins()
-                    .call(method_leaf?, &[source.bits, source.tag, op.tag, op.bits]);
-            let [bits, tag] = *l.b.inst_results(call).first_chunk::<2>()?;
-            let ok = l.b.ins().icmp_imm_s(IntCC::NotEqual, tag, UNDEF as i64);
-            l.guard(ok);
-            l.put(projection.dst, Pair { tag, bits }, window.tags[REGS]);
-            let remaining = l.b.ins().iadd_imm_s(remaining, -projection.cost());
-            l.b.def_var(l.budget, remaining);
-            l.b.ins().jump(next, &[]);
-            continue;
-        }
-        if offset == 0
-            && let Some(fold) = plan.layout.fold
-        {
-            l.fold(fold, inputs[0]);
-            l.b.ins().jump(next, &[]);
             continue;
         }
         let mut branch = None;
@@ -787,28 +605,6 @@ pub(super) fn emit(
                 let remaining = l.b.ins().iadd_imm_s(remaining, -1);
                 l.b.def_var(l.budget, remaining);
             }
-            I::NewArray { dst, .. } => {
-                // Initialization must not release an existing owner.
-                l.require(dst, UNDEF);
-                l.leave(super::EFFECT);
-                continue;
-            }
-            I::New { .. }
-            | I::InitCall { .. }
-            | I::InitStaticCall { .. }
-            | I::InitMethodCall { .. } => {
-                if let I::InitMethodCall { receiver, .. } = op {
-                    l.require(receiver, super::OBJECT);
-                }
-                l.require_defined(plan.layout.arguments);
-                let remaining = l.b.use_var(l.budget);
-                let fits =
-                    l.b.ins()
-                        .icmp_imm_s(IntCC::UnsignedGreaterThan, remaining, 1);
-                l.guard(fits);
-                l.leave(super::EFFECT);
-                continue;
-            }
             I::GuardBuiltin { call, .. } => {
                 let binding = inputs[input];
                 input += 1;
@@ -823,21 +619,6 @@ pub(super) fn emit(
             }
             I::BuiltinUnary { op, dst, src } | I::NamespacedBuiltin { op, dst, src } => {
                 l.builtin(op, src, dst)?
-            }
-            I::AssignProp { .. } | I::AssignPath { .. } => {
-                if let I::AssignProp {
-                    is_this: false,
-                    object,
-                    ..
-                } = op
-                {
-                    l.require(object, super::OBJECT);
-                }
-                // Only this edge requests the VM store. A jump beyond it
-                // exits at the actual target without touching the property.
-                l.require_defined(plan.layout.arguments);
-                l.leave(super::EFFECT);
-                continue;
             }
             I::Move { dst, .. }
             | I::CallNativeDirect { dst, .. }
@@ -959,12 +740,10 @@ pub(super) fn emit(
                 let v = l.get(src);
                 let defined = l.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, v.tag, 0);
                 l.guard(defined);
-                if !plan.layout.return_only {
-                    let scalar =
-                        l.b.ins()
-                            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
-                    l.guard(scalar);
-                }
+                let scalar =
+                    l.b.ins()
+                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, v.tag, FLOAT as i64);
+                l.guard(scalar);
                 l.put(dst, v, l.hints[src.index()]);
                 if matches!(op, I::AssignTake { .. }) {
                     l.literal(src, UNDEF, 0)

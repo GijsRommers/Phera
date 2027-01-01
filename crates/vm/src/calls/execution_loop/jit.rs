@@ -6,7 +6,7 @@ use crate::code_table::FunctionIndex;
 use crate::fast_tier::FastExit;
 use crate::unit_caches::{PropSite, SiteOutcome, SiteRecord};
 use phera_bytecode::{BinaryOp, CallResult, FunctionId, Reg, SiteArgument, TypeMask};
-use phera_jit::{LookupExit, Method, MethodKind};
+use phera_jit::{Method, MethodKind};
 
 mod loops;
 
@@ -140,51 +140,6 @@ impl Machine<'_> {
         } else {
             phera_jit::Dispatch::probe(&facts.instructions, position.ip)?
         };
-        if dispatch.expression
-            && position.ip == 0
-            && frame.returns_plainly()
-            && facts.fast_candidate == crate::function_facts::FastCandidate::Native
-            && facts.instructions.len() <= 12
-            && (frame.passed().is_none()
-                || matches!(
-                    facts.instructions.first(),
-                    Some(Instruction::ReceiveDefault { .. })
-                ))
-        {
-            let (ip, src, value, work) = phera_jit::cached_return(
-                (dispatch, &facts.instructions),
-                &self.registers.values(frame.base(), facts.registers.into()),
-                &self.code.unit_cache(facts).constants,
-                YIELD_AFTER_STEPS.saturating_sub(self.work),
-                &self.code.function(frame.function).name,
-                |op| self.jit_property(position, op, None).map(|p| p.1),
-                |site| self.jit_method(position, site, None),
-            )?;
-            // Only the result becomes visible. The VM owns the type check
-            // and frame release. A refusal resumes at Return itself.
-            *self.registers.slot_mut_at(frame.base() + src.index())? = Some(value);
-            self.work += work;
-            let position =
-                if let Step::Switched(to) = self.leave_plain::<true>(&frame, Some(src), facts) {
-                    let caller = self.switched_position(to);
-                    if !self.ids.has_doomed() {
-                        return Some(FastExit::Returned(caller));
-                    }
-                    caller
-                } else {
-                    Position { ip, ..position }
-                };
-            let yield_now = self.ids.has_doomed();
-            if yield_now {
-                self.publish(position.ip);
-            }
-            return Some(FastExit::Deopt {
-                position,
-                yield_now,
-                left_again: None,
-                compile_callee: None,
-            });
-        }
         let exit = self.jit_region(position, dispatch)?;
         // IterStart installed the snapshot. Try its first header once,
         // keeping subsequent loop scheduling with the normal VM budget.
@@ -272,7 +227,6 @@ impl Machine<'_> {
         let slots = self.registers.values(base, count);
         let function = self.code.function(frame.function);
         let request = phera_jit::Request {
-            function: Some(function),
             snapshot: iteration
                 .as_ref()
                 .map(|(_, next, array)| phera_jit::Snapshot {
@@ -408,9 +362,6 @@ impl Machine<'_> {
                     };
                     Some((0, binding))
                 }
-                Instruction::CallMethod { .. }
-                | Instruction::CallDirect { .. }
-                | Instruction::InitCall { .. } => self.jit_forwarded(position, op).map(|v| (0, v)),
                 _ => self.jit_property(position, op, slot),
             },
             |site, target| {
@@ -422,18 +373,11 @@ impl Machine<'_> {
                     Some((counter.method, Some(Value::Int(counter.initial))))
                 })
             },
-            |op, target, arithmetic| {
-                self.jit_target(position, op).is_some_and(|index| {
-                    (!arithmetic || self.jit_accepts_ints(index))
-                        && self.code.facts(index).instructions.as_ptr() == target.as_ptr()
-                })
-            },
-            |plan, target| self.jit_projection(position, plan, target),
         )?;
         let (ip, work) = (exit.ip, exit.work);
         let exit_trace = exit.trace;
-        let effect = exit.effect.then(|| facts.instructions[ip]);
-        if ip == position.ip && work == 0 && effect.is_none() {
+        let effect = exit.effect;
+        if ip == position.ip && work == 0 && !effect {
             return None;
         }
         if let Some(last) = exit.counter {
@@ -472,7 +416,7 @@ impl Machine<'_> {
                 .get_mut(iter.0)?
                 .next = next;
         }
-        let lookup = exit.lookup;
+        let predicate = exit.predicate;
         if let Some(left) = exit.left.take() {
             self.store_loop(position, left);
         }
@@ -482,9 +426,7 @@ impl Machine<'_> {
         drop(result);
         self.work += work;
         if exit_trace {
-            if lookup == Some(LookupExit::Read) {
-                eprintln!("native lookup {} @0 -> {ip}", function.name);
-            } else if lookup == Some(LookupExit::Predicate) && work != 0 {
+            if predicate && work != 0 {
                 eprintln!("native predicate {} @0 -> {ip}", function.name);
             } else if iteration.is_some() && work != 0 {
                 eprintln!(
@@ -496,44 +438,30 @@ impl Machine<'_> {
         // A failed return must resume on the selected arm. The predicate's
         // short-circuit arm may clear dead, scalar temporaries before the
         // implicit null return. Never elide a release on that edge.
-        if let Some(kind) = lookup
+        if predicate
             && frame.returns_plainly()
             && matches!(frame.kind(), CallKind::Method | CallKind::Function)
             && function.handlers.is_empty()
             && !function.returns_reference
             && self.work < YIELD_AFTER_STEPS
         {
-            let source = match (kind, &facts.instructions[ip..]) {
-                (LookupExit::Read, [Instruction::Return { src }, ..]) => Some(Some(*src)),
-                (LookupExit::Predicate, [Instruction::ReturnNull, ..]) => Some(None),
-                (
-                    LookupExit::Predicate,
-                    [
-                        Instruction::ClearSet { registers },
-                        Instruction::ReturnNull,
-                        ..,
-                    ],
-                ) if registers.iter().all(|r| {
+            let empty = match &facts.instructions[ip..] {
+                [Instruction::ReturnNull, ..] => true,
+                [
+                    Instruction::ClearSet { registers },
+                    Instruction::ReturnNull,
+                    ..,
+                ] => registers.iter().all(|r| {
                     matches!(
                         self.registers.stored_at(base + r.index()),
                         Some(None | Some(Value::Boolean(_)))
                     )
-                }) =>
-                {
-                    Some(None)
-                }
-                _ => None,
+                }),
+                _ => false,
             };
-            if let Some(src) = source
-                && let Step::Switched(to) = self.leave_plain::<true>(&frame, src, facts)
-            {
+            if empty && let Step::Switched(to) = self.leave_plain::<true>(&frame, None, facts) {
                 if exit_trace {
-                    let op = if kind == LookupExit::Read {
-                        "lookup"
-                    } else {
-                        "predicate"
-                    };
-                    eprintln!("native {op} returned {}", function.name);
+                    eprintln!("native predicate returned {}", function.name);
                 }
                 let caller = self.switched_position(to);
                 if !self.ids.has_doomed() {
@@ -549,90 +477,28 @@ impl Machine<'_> {
             }
         }
         let mut next = ip;
-        if let Some(op) = effect
+        if effect
             && self.work < YIELD_AFTER_STEPS
+            && let Instruction::IterStart { iter, src, .. } = facts.instructions[ip]
         {
             let after = Position {
                 ip: ip + 1,
                 ..position
             };
-            let step = match op {
-                Instruction::AssignPath { .. } => self.write_place::<true>(&op, &after, facts),
-                Instruction::AssignProp {
-                    is_this: false,
-                    object,
-                    src,
-                    path,
-                } => self.assign_prop_fast::<true>(&after, object, src, path, false),
-                Instruction::AssignProp { .. } => self
-                    .jit_store(position, op)
-                    .map_or(Step::Slow, |()| Step::Done(ip + 1)),
-                Instruction::IterStart { iter, src, .. } => {
-                    self.start_array_iteration::<true>(after, iter, src, false)
-                }
-                // The VM owns resolution, argument order, the prepared
-                // window and any stack switch. A miss leaves this exact
-                // initializer live. No native instruction follows a call.
-                Instruction::InitCall { function } => self.init_call::<true>(&after, function),
-                Instruction::NewArray { .. } => self.build_array::<true>(&op, &after, facts),
-                Instruction::InitMethodCall { receiver, method } => {
-                    self.prepare_method::<true>(&after, receiver, method)
-                }
-                Instruction::InitStaticCall {
-                    class,
-                    method,
-                    binding,
-                } => self.prepare_static::<true>(&after, (class, method), binding),
-                Instruction::New { class } => self.jit_new(after, class).unwrap_or(Step::Slow),
-                _ => unreachable!(),
-            };
-            if exit_trace
-                && matches!(
-                    op,
-                    Instruction::InitMethodCall { .. } | Instruction::InitStaticCall { .. }
-                )
-                && !matches!(step, Step::Slow)
-            {
-                eprintln!(
-                    "native method {} @{ip}",
-                    self.code.function(frame.function).name
-                );
-            }
-            match step {
-                Step::Done(to) => {
-                    if matches!(op, Instruction::New { .. }) && exit_trace {
-                        eprintln!(
-                            "native new {} @{ip} -> {to}",
-                            self.code.function(frame.function).name
-                        );
-                    }
-                    next = to
-                }
+            match self.start_array_iteration::<true>(after, iter, src, false) {
+                Step::Done(to) => next = to,
                 Step::Switched(to) => {
-                    // A call pushed a callee or iteration marked this frame.
+                    // The iteration marked this frame.
                     position = self.switched_position(to);
                     next = to;
                 }
-                Step::Slow if ip == position.ip && work == 0 => return None,
-                Step::Slow => {}
-                Step::Yield => {
-                    // The call published the continuation and spent the budget.
-                    let frame = *self.stack.current().expect("published call frame");
-                    return Some(FastExit::Deopt {
-                        position: Position {
-                            frame,
-                            ip: frame.ip(),
-                        },
-                        yield_now: true,
-                        left_again: None,
-                        compile_callee: None,
-                    });
-                }
+                Step::Slow | Step::Yield if ip == position.ip && work == 0 => return None,
+                Step::Slow | Step::Yield => {}
             }
         }
         position.ip = next;
         let spent = self.work >= YIELD_AFTER_STEPS;
-        let yield_now = spent || ((effect.is_some() || lookup.is_some()) && self.ids.has_doomed());
+        let yield_now = spent || ((effect || predicate) && self.ids.has_doomed());
         if spent {
             self.work = 0;
         }
@@ -645,58 +511,6 @@ impl Machine<'_> {
             left_again: None,
             compile_callee: None,
         })
-    }
-
-    /// Only a literal property template and a proven promoted constructor
-    /// can allocate here. No autoload, user callback or partially sent call
-    /// may survive a declined construction.
-    fn jit_new(&mut self, after: Position, symbol: phera_bytecode::SymbolId) -> Option<Step> {
-        let function = after.frame.function;
-        let class = self
-            .code
-            .unit_symbol_class(function, symbol, self.classes)?
-            .clone();
-        if class.origin != crate::classes::class::ClassOrigin::User
-            || class.kind != phera_bytecode::ClassKind::Class
-            || class.is_abstract
-            || class.is_throwable
-            || class.has_native_layout
-            || class.magic.is_some()
-            || class.hooks.is_some()
-            || class.defaults.iter().any(|d| d.hooks.is_some())
-            || class.property_template.is_none()
-        {
-            return None;
-        }
-        if let Some(ctor) = class.constructor.as_ref() {
-            if ctor.visibility != phera_bytecode::Visibility::Public
-                || ctor.is_abstract
-                || ctor.is_static
-                || !matches!(ctor.body, crate::classes::MethodBody::User(_))
-                || !self.may_skip_frame::<true>()
-                || self.stack.depth() >= self.frame_limit
-                || self.work + 1 >= YIELD_AFTER_STEPS
-            {
-                return None;
-            }
-            let promoted = class.promoted_ctor(self.code, self.classes)?;
-            return self.construct_promoted::<true>(after, &class, promoted);
-        }
-        let Instruction::Call {
-            dst,
-            result: CallResult::Used,
-        } = *self.code.instructions(function).get(after.ip)?
-        else {
-            return None;
-        };
-        let slot = after.frame.base() + dst.index();
-        if self.registers.stored_at(slot)?.is_some() {
-            return None;
-        }
-        let properties = class.property_template.clone()?;
-        let object = self.classes.allocate_with_properties(class, properties);
-        self.registers.put(slot, Value::Object(object));
-        Some(Step::Done(after.ip + 1))
     }
 
     /// Only pure wrappers and one checked integer operation can omit PHP
@@ -776,103 +590,6 @@ impl Machine<'_> {
             ] if dst == src => Some(UnaryBody::Forward(function)),
             _ => None,
         }
-    }
-
-    /// A sealed target can still be undefined in this request (UNIT_LOADED).
-    /// Resolve only live declarations. Any diagnostic, coercion or hook must
-    /// execute the original call with the original sends and PHP frame.
-    fn jit_target(&self, position: Position, op: Instruction) -> Option<FunctionIndex> {
-        if self.stack.depth() >= self.frame_limit || !self.may_skip_frame::<true>() {
-            return None;
-        }
-        let caller = position.frame.function;
-        let index = match op {
-            Instruction::InitCall { function } => {
-                let symbol = self.code.unit(caller).symbols.get(function.index())?;
-                if symbol.fallback.is_some() {
-                    return None;
-                }
-                // Function symbols are already folded by the compiler.
-                self.code.names.get(symbol.name.as_bytes())?
-            }
-            Instruction::CallDirect { function, .. } => {
-                self.code
-                    .declared_facts(self.code.facts(caller).unit_first, function.index())?
-                    .0
-            }
-            Instruction::CallMethod { site, .. } => match self.jit_site(position, site)?.0 {
-                SiteOutcome::EnterPlain { function, .. }
-                | SiteOutcome::Expression { function, .. } => function,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        Some(index)
-    }
-
-    fn jit_forwarded(&self, position: Position, op: Instruction) -> Option<Value> {
-        let index = self.jit_target(position, op)?;
-        let caller = self.code.function(position.frame.function);
-        let callee = self.code.function(index);
-        if let Some(ops) = phera_jit::fold_operations(caller, callee) {
-            return self.jit_accepts_ints(index).then_some(Value::Int(ops));
-        }
-        let facts = self.code.facts(index);
-        if !facts.takes_values_only() {
-            return None;
-        }
-        let masks = self.code.parameter_masks(index);
-        let read = |arg| {
-            let frame = position.frame;
-            let at = match arg {
-                phera_jit::Argument::Local(r) => frame.base() + r.index(),
-                phera_jit::Argument::This if frame.kind() == CallKind::Method => {
-                    frame.base().checked_sub(1)?
-                }
-                _ => return None,
-            };
-            let v = self.registers.stored_at(at)?.as_ref()?;
-            if matches!(arg, phera_jit::Argument::This) && !matches!(v, Value::Object(_)) {
-                return None;
-            }
-            Some(v)
-        };
-        let arg = phera_jit::forwarded_argument(caller, callee, |i, r| {
-            read(r).is_some_and(|v| {
-                masks
-                    .get(i)
-                    .is_some_and(|m| m.intersects(crate::types::own_type(v)))
-            })
-        })?;
-        let result = read(arg)?;
-        if !matches!(
-            result,
-            Value::Array(_)
-                | Value::Object(_)
-                | Value::String(_)
-                | Value::InternedStr(_)
-                | Value::Boolean(_)
-                | Value::Null
-                | Value::Double(_)
-        ) || facts
-            .return_mask
-            .is_some_and(|m| !m.intersects(crate::types::own_type(result)))
-        {
-            return None;
-        }
-        phera_jit::duplicate_for_return(result)
-    }
-
-    fn jit_accepts_ints(&self, index: FunctionIndex) -> bool {
-        let facts = self.code.facts(index);
-        let masks = self.code.parameter_masks(index);
-        facts.takes_values_only()
-            && masks
-                .get(..usize::from(facts.parameters))
-                .is_some_and(|masks| masks.iter().all(|m| m.intersects(TypeMask::INT)))
-            && facts
-                .return_mask
-                .is_none_or(|m| m.intersects(TypeMask::INT))
     }
 
     #[inline(never)]
@@ -1137,63 +854,6 @@ impl Machine<'_> {
         }
     }
 
-    /// Terminal effect only. All earlier writes are already committed.
-    /// No instruction may run past a release before the VM checks for
-    /// pending destructors. A declined write leaves the original IP live.
-    fn jit_store(&self, position: Position, op: Instruction) -> Option<()> {
-        let Instruction::AssignProp {
-            is_this: true,
-            path,
-            src,
-            ..
-        } = op
-        else {
-            return None;
-        };
-        let frame = position.frame;
-        if frame.kind() == CallKind::Function {
-            return None;
-        }
-        let Value::Object(object) = self
-            .registers
-            .stored_at(frame.base().checked_sub(1)?)?
-            .as_ref()?
-        else {
-            return None;
-        };
-        let (body, cache, facts) = self.code.function_parts(frame.function);
-        let site = cache
-            .prop_sites_slice(facts, body.paths.len())
-            .get(path.index())?
-            .get();
-        let mask = PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE;
-        if site.class != SiteRecord::address(&object.class)
-            || (site.scope_flags & mask) != (self.fast_frame_scope(frame) | PropSite::PROP_WRITABLE)
-            || (self.classes.has_lazy_objects && object.lazy().is_some())
-        {
-            return None;
-        }
-        let source = self
-            .registers
-            .stored_at(frame.base() + src.index())?
-            .as_ref()?;
-        if site.scope_flags & PropSite::PROP_UNTYPED == 0
-            && !site.type_mask.intersects(crate::types::own_type(source))
-        {
-            return None;
-        }
-        let value = phera_jit::duplicate_for_return(source)?;
-        let old = object
-            .write_slot_plain_fast(
-                site.slot.into(),
-                value,
-                site.scope_flags & PropSite::PROP_FILLS_MISSING != 0,
-            )
-            .ok()?;
-        drop(old);
-        Some(())
-    }
-
     /// Borrow the live base for the entire lookup. Missing keys are silent
     /// only in quiet/isset mode. References, conversions, hooks and lazy
     /// initialization must run at the original PHP instruction.
@@ -1344,230 +1004,6 @@ impl Machine<'_> {
 }
 
 impl Machine<'_> {
-    /// Resolve a complete, side-effect-free forwarding expression. Only an
-    /// already owned object can become the next receiver. No temporary is
-    /// consumed and no PHP frame is prepared during these checks.
-    fn jit_projection(
-        &self,
-        position: Position,
-        plan: phera_jit::Projection,
-        sealed: Option<&phera_bytecode::Code>,
-    ) -> Option<phera_jit::Projected> {
-        use phera_jit::Projected;
-        if position.ip != 0
-            || !self.may_skip_frame::<true>()
-            || self.stack.depth() >= self.frame_limit
-        {
-            return None;
-        }
-        let frame = position.frame;
-        let caller = frame.function;
-        let body = self.code.function(caller);
-        let code = &body.instructions;
-        let end = code
-            .strip_suffix(&[Instruction::ReturnNull])
-            .unwrap_or(code)
-            .len()
-            .checked_sub(1)?;
-        let read = |reg: Reg| {
-            self.registers
-                .stored_at(frame.base() + reg.index())?
-                .as_ref()
-        };
-        let mut intermediate = None;
-        for ip in [Some(0), plan.second]
-            .into_iter()
-            .flatten()
-            .map(usize::from)
-        {
-            let last = ip != 0 || plan.second.is_none();
-            let after = if last { end } else { usize::from(plan.second?) };
-            let (target, receiver, argument) = match *code.get(ip)? {
-                Instruction::CallMethod { site, dst, .. } => {
-                    let site = body.method_sites.get(site.index())?;
-                    if site.after.index() != after || (!last && read(dst).is_some()) {
-                        return None;
-                    }
-                    let value = if let Some(value) = intermediate.as_ref() {
-                        if site.this {
-                            return None;
-                        }
-                        value
-                    } else if site.this && frame.kind() == CallKind::Method {
-                        self.registers
-                            .stored_at(frame.base().checked_sub(1)?)?
-                            .as_ref()?
-                    } else if !site.this && !site.receiver_taken {
-                        read(site.receiver)?
-                    } else {
-                        return None;
-                    };
-                    let Value::Object(object) = value else {
-                        return None;
-                    };
-                    if self.classes.has_lazy_objects && object.lazy().is_some() {
-                        return None;
-                    }
-                    let target = self.direct_named_method(caller, site.method, object)?;
-                    let argument = match *body.site_arguments.get(site.argument_range())? {
-                        [] => None,
-                        [SiteArgument::Local(reg)] => Some(read(reg)?),
-                        _ => return None,
-                    };
-                    (target, Some(value), argument)
-                }
-                Instruction::InitStaticCall { .. } if ip == 0 => {
-                    // Without a bound receiver only an actual static
-                    // method can pass. In particular self::instance()
-                    // must retain the caller's PHP frame.
-                    let (target, _) = self.jit_static_target(caller, ip, false, || {
-                        self.current_context()?.called_index()
-                    })?;
-                    let argument = match code.get(1)? {
-                        Instruction::SendLocal { local } => Some(read(*local)?),
-                        Instruction::Call { .. } => None,
-                        _ => return None,
-                    };
-                    (target, None, argument)
-                }
-                _ => return None,
-            };
-            if ip == 0
-                && sealed
-                    .is_some_and(|t| self.code.facts(target).instructions.as_ptr() != t.as_ptr())
-            {
-                return None;
-            }
-            let result = self.jit_projected_leaf(target, receiver, argument)?;
-            if last {
-                return Some(result);
-            }
-            let Projected::Return(value @ Value::Object(_)) = result else {
-                return None;
-            };
-            intermediate = Some(value);
-        }
-        None
-    }
-
-    fn jit_projected_leaf(
-        &self,
-        target: FunctionIndex,
-        receiver: Option<&Value>,
-        arg: Option<&Value>,
-    ) -> Option<phera_jit::Projected> {
-        use crate::function_facts::FunctionLeaf as Leaf;
-        use phera_bytecode::{PathBase, Step as PathStep};
-        use phera_jit::{Projected, duplicate_for_return};
-        self.jit_plain_target(target)?;
-        let (body, cache, facts) = self.code.function_parts(target);
-        if facts.parameters != u16::from(arg.is_some())
-            || facts.required != facts.parameters
-            || !facts.takes_values_only()
-            || body.returns_reference
-            || body.is_generator
-            || body.captures != 0
-            || body.observes_arguments
-            || body.dynamic_scope
-            || !body.handlers.is_empty()
-        {
-            return None;
-        }
-        if let Some(arg) = arg
-            && (arg.is_reference()
-                || facts.is_typed(0)
-                    && !self
-                        .code
-                        .parameter_masks(target)
-                        .first()?
-                        .intersects(crate::types::own_type(arg)))
-        {
-            return None;
-        }
-        let value = match facts.leaf {
-            Leaf::ReturnParam(0) => duplicate_for_return(arg?)?,
-            Leaf::ReturnBool(v) => Value::Bool(v),
-            Leaf::ReturnInt(v) => Value::Int(v.into()),
-            Leaf::ReturnExplicitNull => Value::Null,
-            Leaf::ReturnConst(id) => duplicate_for_return(cache.constants.get(id.index())?)?,
-            Leaf::ReturnThisProp(path) | Leaf::ReturnIsset(path) => {
-                let Value::Object(object) = receiver? else {
-                    return None;
-                };
-                let class = object
-                    .class
-                    .as_any()
-                    .downcast_ref::<crate::classes::Class>()?;
-                let table = class.property_table();
-                let path = body.paths.get(path.index())?;
-                let (PathBase::This { .. }, [PathStep::Property(name), rest @ ..]) =
-                    (path.base, path.steps.as_slice())
-                else {
-                    return None;
-                };
-                let prop = table.resolve(self.code.unit_prop_key(target, *name), facts.class())?;
-                if table.has_native_props()
-                    || !prop.visible_to(facts.class(), self.classes)
-                    || !prop.is_plain_readable()
-                {
-                    return None;
-                }
-                let slot = u16::try_from(prop.slot()).ok()?;
-                match (facts.leaf, rest) {
-                    (Leaf::ReturnThisProp(_), []) => Self::jit_slot(object, slot)?,
-                    (Leaf::ReturnIsset(_), [PathStep::Index(Reg(0))]) => {
-                        if facts.return_mask.is_some_and(|mask| {
-                            !mask.intersects(TypeMask::TRUE) || !mask.intersects(TypeMask::FALSE)
-                        }) {
-                            return None;
-                        }
-                        let key = phera_value::KeyRef::of(arg?)?;
-                        return object.with_properties(|props| {
-                            let Value::Array(array) =
-                                props.slot_entry_fast(usize::from(slot))?.as_ref()?
-                            else {
-                                return None;
-                            };
-                            Some(Projected::Isset(match key.get(array) {
-                                Some(v) => duplicate_for_return(v)?,
-                                None => Value::Null,
-                            }))
-                        })?;
-                    }
-                    _ => return None,
-                }
-            }
-            _ => {
-                let code = body
-                    .instructions
-                    .strip_suffix(&[Instruction::ReturnNull])
-                    .unwrap_or(&body.instructions);
-                if matches!(code, [Instruction::FetchThis {dst}, Instruction::Return {src}] if dst == src)
-                {
-                    duplicate_for_return(receiver?)?
-                } else {
-                    let Value::Int(lhs) = arg? else {
-                        return None;
-                    };
-                    let UnaryBody::Arithmetic(op, rhs) = self.jit_unary(target)? else {
-                        return None;
-                    };
-                    return Some(Projected::Arithmetic {
-                        lhs: *lhs,
-                        encoded: phera_jit::method_operand(op, rhs)?,
-                    });
-                }
-            }
-        };
-        if facts
-            .return_mask
-            .is_some_and(|mask| !mask.intersects(crate::types::own_type(&value)))
-        {
-            return None;
-        }
-        Some(Projected::Return(value))
-    }
-
     /// Resolve a loop-invariant method without autoload, binding a new
     /// site, or reading a PHP argument. Only a literal or one checked
     /// operation can be substituted for the call during this slice.
