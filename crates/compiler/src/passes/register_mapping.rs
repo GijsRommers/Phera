@@ -178,6 +178,7 @@ impl Instruction {
                 destination: dst, ..
             }
             | Instruction::Array(dst, _)
+            | Instruction::PreparedArray(dst, _)
             | Instruction::Echo(dst)
             | Instruction::ReturnReference(dst)
             | Instruction::Return(dst)
@@ -306,6 +307,10 @@ impl Instruction {
                         crate::ir::ArgumentSource::Place(target) => place(target, &mut map),
                     }
                 }
+            }
+            Instruction::ArrayFill { array, value, .. } => {
+                *array = map(*array);
+                *value = map(*value);
             }
             Instruction::ArrayPush {
                 array, key, value, ..

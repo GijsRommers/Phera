@@ -422,6 +422,16 @@ impl Vm {
                     return Ok(Some(BatchExit::Instruction(instruction)));
                 }
             }
+            I::ArrayFill {
+                array,
+                src,
+                position,
+            } => {
+                if self.is_missing_operand(src) {
+                    return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+                self.array_fill(array, position, Some(src))?;
+            }
             I::ArraySpread { array, src } => {
                 {
                     let source = self.operand(src);

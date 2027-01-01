@@ -12,7 +12,7 @@ use phera_bytecode::{
     ClassBinding, ClassKind, Instruction, MethodSite, SiteArgument, Step as PathStep, SymbolId,
     TypeMask, Visibility,
 };
-use phera_value::{Object, PhpString, Properties, SlotRead, Value};
+use phera_value::{Object, PhpArray, PhpString, Properties, SlotRead, Value};
 
 use crate::calls::call_stack::CallStack;
 use crate::calls::call_view::CallView;
@@ -33,8 +33,9 @@ use crate::fast_tier::stack::{
     Bits, FastFrame, FastStack, FreeSlots, PendingNew, Running, Tags, WINDOW,
 };
 use crate::fast_tier::{
-    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, NEW_CONCAT, NEW_COUNT, STATIC_READ,
-    STATIC_WRITE, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT, TAG_NULL, TAG_UNINIT,
+    FastEntry, FastFunction, FastOp, MAX_ARGUMENTS, NEW_CONCAT, NEW_COUNT, NEW_FILLED,
+    NEW_FILLED_TAKE, STATIC_READ, STATIC_WRITE, TAG_BOOL, TAG_CONST, TAG_FLOAT, TAG_HEAP, TAG_INT,
+    TAG_NULL, TAG_UNINIT,
 };
 use crate::function_facts::FunctionLeaf;
 use crate::undeclared_properties::{Undeclared, fill_undeclared, named_last};
@@ -557,6 +558,7 @@ pub(crate) fn new_value<const DUE: bool>(
     match op.c {
         NEW_CONCAT => concat(scope.oop.consts, window, op),
         NEW_COUNT => count(scope.oop.consts, window, op),
+        NEW_FILLED | NEW_FILLED_TAKE => fill(scope.oop.consts, window, op),
         _ => class_const(scope, window, op),
     }
 }
@@ -596,6 +598,49 @@ fn count<const DUE: bool>(consts: &[Value], window: &mut Window<'_, DUE>, op: Fa
     };
     let count = array.len() as u64;
     window.write_scalar(op.a as usize, TAG_INT, count)
+}
+
+/// Gives an element of an array literal its value.
+///
+/// ```php
+/// ['id' => $id, 'type' => 'text']
+/// // the constant ['id' => null, 'type' => 'text'], copied when `$id` comes in
+/// ```
+fn fill<const DUE: bool>(consts: &[Value], window: &mut Window<'_, DUE>, op: FastOp) -> bool {
+    let (array, source, position) = (op.a as usize, op.b as usize, op.imm as usize);
+    if !matches!(window.lent(array, consts), Some(Value::Array(_))) {
+        return false;
+    }
+    let bits = window.v[source];
+    let value = if op.c == NEW_FILLED_TAKE && window.t[source] == TAG_HEAP {
+        let Some(held) = window.heap.get_mut(bits as usize) else {
+            return false;
+        };
+        let Some(value) = held.take_if(|value| !value.is_reference()) else {
+            return false;
+        };
+        window.free_heap.push(bits as u32);
+        window.t[source] = TAG_UNINIT;
+        value
+    } else {
+        let Some(value) = value_of_register(window.t[source], bits, window.heap, consts) else {
+            return false;
+        };
+        value
+    };
+    let at = window.v[array] as usize;
+    if window.t[array] == TAG_CONST {
+        let Some(Value::Array(shape)) = consts.get(at) else {
+            return false;
+        };
+        let mut filled = Shared::clone(shape);
+        PhpArray::for_filling(&mut filled).fill(position, value);
+        return window.write_heap(array, Value::Array(filled));
+    }
+    if let Some(Some(Value::Array(held))) = window.heap.get_mut(at) {
+        PhpArray::for_filling(held).fill(position, value);
+    }
+    true
 }
 
 /// Reads a constant of a class that the code names.
