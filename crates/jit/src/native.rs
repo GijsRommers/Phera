@@ -92,7 +92,12 @@ impl LoopCode {
         let module = self.owner.module.as_ref().unwrap();
         let address = module.get_finalized_function(self.entry);
         // Every LoopCode comes from compile, which gives it this signature.
-        // `emit` addresses nothing but `words`, at offsets below WORDS.
+        // `emit` addresses nothing but `words`, at offsets below WORDS. The
+        // words for strings are addresses of values that the caller holds and
+        // does not change during this call. `Texts::place` has exposed them, so
+        // a reference may be made of each again. `emit` only passes them on, to
+        // the functions of `loops::text`, which take a reference to one each
+        // and keep none.
         // SAFETY: signature is Entry's exact ABI, the borrowed owner keeps the code mapped and no address is kept.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         entry(words.as_mut_ptr(), budget)

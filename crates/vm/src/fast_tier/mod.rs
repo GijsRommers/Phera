@@ -432,6 +432,24 @@ impl FastFunction {
         self.reg_count as usize - foreach::REGISTERS * self.loops as usize
     }
 
+    /// Whether the rounds of the loop at the bytecode `ip` only count, so that
+    /// its kernel does not go round.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn counts_at_once(&self, ip: usize) -> bool {
+        self.scalar_loops.iter().any(|counted| {
+            counted.ops.len() == 1
+                && counted
+                    .fast_ips
+                    .first()
+                    .and_then(|&at| self.bc_ip.get(usize::from(at)))
+                    .is_some_and(|&start| start as usize == ip)
+        })
+    }
+
     /// The registers of `count` arguments from `first` on.
     #[inline(always)]
     pub(crate) fn arguments(&self, first: u32, count: usize) -> &[u8] {

@@ -90,7 +90,7 @@ declared properties. Values are kept by object and slot, so two names for one
 object see each other's writes. A check that fails inside a call leaves the
 loop as it was before the outermost call, with the calls before it finished,
 and the VM makes that call from the start. The compiler knows one kind for each
-value (null, boolean, integer, float or an object of the loop). When the kinds
+value (null, boolean, integer, float, string or an object of the loop). When the kinds
 differ at entry the body is compiled again, at most eight times. Every entry
 proves which registers hold the same object, which function each call reaches
 from its scope, and the slot, type and visibility of each property. The body
@@ -105,6 +105,15 @@ An object that only the variables of the loop hold, as in
 can stop. Otherwise the loop stays in the VM, because the object could go in
 the middle of it.
 
+A string in such a loop is one that was there at entry: a constant, or in a
+register or property. The entry takes one handle on each, native code passes on
+where it is and counts nothing, and the VM gets a handle for every place that
+holds a string where the loop stops ([`text`](src/loops/text.rs)). The loop can
+compare two strings, ask for the length, the truth or the integer value, and
+use the built-in functions for that in a namespace once their guards have run.
+What makes a new string stays with the VM, and so does comparing one loosely
+with a number or null.
+
 `new` in such a loop makes no object. The body keeps the values of its
 properties and its id, for at most eight objects at a time with eight
 properties each. When the last handle goes, the id is the next one to be given
@@ -117,7 +126,7 @@ an ordinary PHP class without a destructor, hooks or magic methods: `__set`, for
 one, runs for a property that was `unset()`. The constructor must be one that
 the caller may call. The VM runs the loop when an object made in it is
 stored anywhere but in a local variable, compared with `==` or cloned, or when
-one of its properties gets a string, an array or another object.
+one of its properties gets an array or another object.
 
 A callee is left to the VM when its call does more than run its instructions:
 attributes, references, variadics, static variables, handlers, generators and
