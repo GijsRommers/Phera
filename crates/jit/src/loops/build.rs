@@ -475,6 +475,7 @@ fn walk(
         ip: start,
         found: Loop {
             objects: Vec::new(),
+            kept: 0,
             proofs: Vec::new(),
             carried,
             makes: false,
@@ -1798,8 +1799,24 @@ impl<'h> Walk<'h, '_> {
         self.returns.push(join);
     }
 
+    /// The objects that a register holds wherever native code stops, a bit for
+    /// each. A register without a kind there has what it had at entry.
+    fn kept(&self) -> u32 {
+        let holds = |exit: &Exit, id: u8| {
+            exit.kinds[..REGISTERS].contains(&Some(Kind::Object(id)))
+                || self.found.objects.iter().any(|&(source, of)| {
+                    matches!(source, Source::Register(register)
+                        if of == id && exit.kinds[register.index()].is_none())
+                })
+        };
+        (0..self.objects.len() as u8)
+            .filter(|&id| self.leaves.iter().all(|leave| holds(&leave.exit, id)))
+            .fold(0, |kept, id| kept | 1 << id)
+    }
+
     /// Writes what native code changed, and says where it stopped.
     fn finish(mut self, words: Word, config: Option<TargetFrontendConfig>) -> Option<Walked> {
+        self.found.kept = self.kept();
         let (Some(planned), Some(config)) = (&self.planned, config) else {
             return Some(Walked {
                 found: self.found,

@@ -304,6 +304,27 @@ fn native_loops_with_calls_after_conditions_agree_with_php() {
     );
 }
 
+/// `$query = $query->where($i)` gives back the object that only `$query` holds.
+#[test]
+fn native_loops_keep_objects_in_their_variables() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/objects-kept.php"
+        ),
+        &[
+            "chain",
+            "fluent",
+            "links",
+            "moved",
+            "replaced",
+            "temporary",
+            "throws",
+            "weak",
+        ],
+    );
+}
+
 /// An integer becomes a float with and without `strict_types`. Everything else
 /// that the two modes do differently is left to the VM.
 #[test]

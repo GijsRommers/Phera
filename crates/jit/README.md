@@ -95,6 +95,11 @@ has the same kind on both, or the loop stops there. Temporaries that nothing
 reads any more are left out of that and count as empty. These loops are only compiled at run time. A package keeps the
 regions described above.
 
+An object that only the variables of the loop hold, as in
+`$query = $query->where($i)`, must still be in one of them wherever native code
+can stop. Otherwise the loop stays in the VM, because the object could go in
+the middle of it.
+
 `new` in such a loop makes no object. The body keeps the values of its
 properties and its id, for at most eight objects at a time with eight
 properties each. When the last handle goes, the id is the next one to be given
