@@ -648,6 +648,13 @@ impl Vm {
             return self.resume_extension_loop(value);
         }
         if state.load.is_some() {
+            // PHP lets go of what an autoloader returned before the load
+            // goes on.
+            drop(value);
+            if self.destructors_due() || self.generator_releases_pending() {
+                self.delay_native_loop(LoopTurn::Returned(Value::Null));
+                return Ok(());
+            }
             return self.call_next_loader();
         }
         let queued = self.error_handlers.pending.len();

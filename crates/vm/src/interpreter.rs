@@ -394,7 +394,9 @@ impl Vm {
             if !self.error_handlers.pending.is_empty() {
                 self.drain_error_handlers().await?;
             }
-            if self.destructors_due() {
+            if self.generator_releases_pending() {
+                Box::pin(self.drain_released_generators()).await?;
+            } else if self.destructors_due() {
                 Box::pin(self.run_destructors()).await?;
             }
             self.continue_waiting_native_loop().await?;

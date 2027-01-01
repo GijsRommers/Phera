@@ -330,6 +330,10 @@ impl Vm {
             let Some(loader) = loader else { continue };
             self.invoke_resolved_callable(loader.callee, [Value::from(name)])
                 .await?;
+            // PHP lets go of what the loader returned before the next one runs.
+            if self.destructors_due() || self.generator_releases_pending() {
+                Box::pin(self.run_destructors()).await?;
+            }
             if self.classes.get_unqualified(name.as_bytes()).is_some() {
                 break;
             }
