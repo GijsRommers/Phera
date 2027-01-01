@@ -1,5 +1,7 @@
 //! Array construction and match/interpolation expression lowering.
 
+use std::collections::HashSet;
+
 use phera_ast as ast;
 use phera_bytecode::{ConstantKey, Reg, UNRESERVED_ARRAY_CAPACITY};
 use phera_source::{CompileDiagnostic, CompileDiagnosticKind};
@@ -7,6 +9,50 @@ use phera_value::ArrayKey;
 
 use crate::ir::{Binary, Constant, Instruction};
 use crate::{CompileError, Compiler};
+
+/// The array of a literal whose keys are all known, with null for each value
+/// that is not, and for each element whether it is one of those.
+///
+/// ```php
+/// ['id' => $id, 'type' => 'text']   // ['id' => null, 'type' => 'text']
+/// ```
+///
+/// `None` for a list, which has no keys to save, and for a key that comes
+/// twice: the first gives the place and the last the value.
+fn prepared_array(items: &[ast::ArrayItem]) -> Option<(Constant, Vec<Option<u16>>)> {
+    if items.iter().all(|item| item.key.is_none()) || u16::try_from(items.len()).is_err() {
+        return None;
+    }
+    let mut places = Vec::with_capacity(items.len());
+    let entries = literal_keys(items, |value| {
+        let known = match &value.kind {
+            ast::ExpressionKind::Array(items) if !items.is_empty() => constant_array(items, 1),
+            _ => crate::constant(value),
+        };
+        let place = u16::try_from(places.len()).ok()?;
+        places.push(known.is_none().then_some(place));
+        Some(known.unwrap_or(Constant::Null))
+    })?;
+    is_distinct(&entries).then_some((Constant::Array(entries), places))
+}
+
+/// Whether no key comes twice.
+fn is_distinct(entries: &[(ConstantKey, Constant)]) -> bool {
+    let mut names = HashSet::new();
+    let mut numbers = HashSet::new();
+    let mut next = None;
+    entries.iter().all(|(key, _)| {
+        let number = match key {
+            ConstantKey::String(name) => return names.insert(name.as_slice()),
+            ConstantKey::Next => next.unwrap_or(0),
+            ConstantKey::Int(number) => *number,
+        };
+        if next.is_none_or(|next| number >= next) {
+            next = Some(number.saturating_add(1));
+        }
+        numbers.insert(number)
+    })
+}
 
 fn constant_array(items: &[ast::ArrayItem], depth: usize) -> Option<Constant> {
     // The AOT decoder accepts constants at depths up to 256, including leaves.
@@ -81,6 +127,9 @@ impl Compiler<'_> {
         {
             return self.literal(value, line);
         }
+        if let Some((array, places)) = prepared_array(items) {
+            return self.fill_array(items, (array, &places), line);
+        }
         let dst = self.allocate_register()?;
         let list_capacity = if items.is_empty() {
             0
@@ -131,6 +180,48 @@ impl Compiler<'_> {
                     by_reference: item.by_reference,
                 },
                 if local_key.is_some() {
+                    self.operand_line(&item.value)
+                } else {
+                    line
+                },
+            );
+            self.release_consumed(start, line);
+            self.release_temporaries(mark);
+        }
+        Ok(dst)
+    }
+
+    /// Loads `array` and gives the elements with a place their values, in
+    /// the order in which they are written.
+    fn fill_array(
+        &mut self,
+        items: &[ast::ArrayItem],
+        (array, places): (Constant, &[Option<u16>]),
+        line: usize,
+    ) -> Result<Reg, CompileError> {
+        let dst = self.allocate_register()?;
+        let constant = self.function.constants.len();
+        self.function.constants.push(array);
+        self.emit(Instruction::PreparedArray(dst, constant), line);
+        for (item, place) in items.iter().zip(places) {
+            let Some(position) = *place else {
+                continue;
+            };
+            let mark = self.mark_temporaries();
+            let start = self.temporaries_start();
+            let local = self.compiled_variable(&item.value)?;
+            let value = match local {
+                Some(local) => local,
+                None => self.compile_expression(&item.value)?,
+            };
+            self.emit(
+                Instruction::ArrayFill {
+                    array: dst,
+                    position,
+                    value,
+                },
+                // The instruction says that a variable has no value.
+                if local.is_some() {
                     self.operand_line(&item.value)
                 } else {
                     line

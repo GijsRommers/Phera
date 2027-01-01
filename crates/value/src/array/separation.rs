@@ -32,15 +32,20 @@ impl Clone for PhpArray {
 impl PhpArray {
     /// A separated copy, with room for `extra` entries that are added next.
     pub(super) fn copy_with_room(&self, extra: usize) -> Self {
+        self.copy_with(|length| copied_capacity(length + extra))
+    }
+
+    /// A copy with room for as many entries as `room` makes of their number.
+    #[inline(always)]
+    fn copy_with(&self, room: impl Fn(usize) -> usize) -> Self {
         let storage = match &self.storage {
             Storage::List(values) => {
-                let mut copy = Vec::with_capacity(copied_capacity(values.len() + extra));
+                let mut copy = Vec::with_capacity(room(values.len()));
                 copy.extend(values.iter().map(|value| self.copy_slot(value)));
                 Storage::List(copy)
             }
             Storage::Map(map) => {
-                let mut entries =
-                    super::recycle::entries(copied_capacity(map.entries.len() + extra));
+                let mut entries = super::recycle::entries(room(map.entries.len()));
                 entries.extend(map.entries.iter().map(|entry| Entry {
                     key: entry.key.clone(),
                     value: self.copy_slot(&entry.value),
@@ -62,6 +67,35 @@ impl PhpArray {
         };
         copy.charge_initial();
         copy
+    }
+
+    /// The array to fill in the elements of a literal in, with
+    /// [`PhpArray::fill`]. The first time that is a copy of the constant with
+    /// its keys and room for four elements: few literals grow further.
+    #[inline(always)]
+    pub fn for_filling(array: &mut Shared<Self>) -> &mut Self {
+        if Shared::get_mut(array).is_none() {
+            Self::copy_to_fill(array);
+        }
+        Shared::get_mut(array).expect("nothing else holds an array that was copied")
+    }
+
+    #[inline(never)]
+    fn copy_to_fill(array: &mut Shared<Self>) {
+        *array = Shared::new(array.copy_with(|length| length.max(4)));
+    }
+
+    /// Gives the entry at `position`, which exists, another value. `false`
+    /// when there is no such entry.
+    #[inline(always)]
+    pub fn fill(&mut self, position: usize, value: Value) -> bool {
+        let slot = match &mut self.storage {
+            Storage::List(values) => values.get_mut(position),
+            Storage::Map(map) => map.entries.get_mut(position).map(|entry| &mut entry.value),
+        };
+        let Some(slot) = slot else { return false };
+        *slot = Some(value);
+        true
     }
 
     /// `Shared::make_mut`, whose check that nothing else holds the array, true for

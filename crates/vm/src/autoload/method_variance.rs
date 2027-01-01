@@ -26,7 +26,7 @@ pub(crate) struct DeclaringClass {
 pub(crate) struct PendingClass {
     pub(crate) class: Rc<Class>,
     pub(crate) unit: Arc<CompiledUnit>,
-    pub(crate) methods: Vec<MethodVariance>,
+    pub(crate) methods: Rc<[MethodVariance]>,
     pub(crate) requested: HashSet<String>,
     pub(crate) publication: Cell<PendingPublication>,
 }
@@ -189,7 +189,7 @@ impl Vm {
                     continue;
                 }
             }
-            for method in &pending.methods {
+            for method in pending.methods.iter() {
                 if let Some(remaining) = self.check_contract(
                     &method.inherited,
                     &method.implementation,

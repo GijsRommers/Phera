@@ -51,6 +51,8 @@ The JIT lowers up to 64 consecutive instructions
 with 32 registers and eight invariant inputs. Each taken backward
 branch spends one unit of the VM's cooperative budget. Direct calls reserve
 one unit per omitted frame and decline if the VM would need to yield there.
+A loop whose calls no longer fit in the budget for another round spends the
+rest and stops at its head, where the next slice enters the region again.
 The first unsupported instruction, including the final PHP return, stays
 with the VM. PHP instruction counting bypasses native execution.
 
@@ -83,6 +85,42 @@ register. A failed argument or arithmetic guard leaves the initializer
 and every send intact. A zero-argument method combining literal results
 can supply a loop invariant after checking each target and the nested
 frame limit. Each omitted call spends one work unit.
+
+A loop that calls PHP functions gets a body of its own kind, from
+[`loops`](src/loops/mod.rs). The bytecode of the loop and of every function it
+calls becomes one native body: at most 256 instructions, 64 calls and four
+calls deep. It reads and writes copies of the registers and of up to 32
+declared properties. Values are kept by object and slot, so two names for one
+object see each other's writes. A check that fails inside a call leaves the
+loop as it was before the outermost call, with the calls before it finished,
+and the VM makes that call from the start. The compiler knows one kind for each
+value (null, boolean, integer, float or an object of the loop). When the kinds
+differ at entry the body is compiled again, at most eight times. Every entry
+proves which registers hold the same object, which function each call reaches
+from its scope, and the slot, type and visibility of each property. The body
+keeps the bytecode of its callees alive and holds no class, function number or
+address of a request. These loops are only compiled at run time. A package keeps the
+regions described above.
+
+`new` in such a loop makes no object. The body keeps the values of its
+properties and its id, for at most eight objects at a time with eight
+properties each. When the last handle goes, the id is the next one to be given
+out, as in PHP. The VM makes the objects that are still alive when the loop
+stops, in the same registers and with the same ids. An object that is alive
+between two rounds is taken over at entry, if nothing but registers holds it
+and it is no more than its declared properties. At exit it is the same object
+again, so a `WeakReference` to it still works. In both cases the class must be
+an ordinary PHP class without a destructor, hooks or magic methods: `__set`, for
+one, runs for a property that was `unset()`. The constructor must be one that
+the caller may call. The VM runs the loop when an object made in it is
+stored anywhere but in a local variable, compared with `==` or cloned, or when
+one of its properties gets a string, an array or another object.
+
+A callee is left to the VM when its call does more than run its instructions:
+attributes, references, variadics, static variables, handlers, generators and
+functions that look at their arguments. An argument, result or property value
+must fit its type as it is, or be an integer for a float, which PHP converts
+with and without strict types.
 
 Forward branches can leave at a PHP return or the start of an unsupported
 arm. Optional parameters branch on presence, including explicit null.

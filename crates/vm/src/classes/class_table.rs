@@ -424,10 +424,14 @@ impl ClassTable {
         self.register(position, class);
     }
 
-    /// A declaration completed across an autoload is request-local.
+    /// Declares a class that waited for the types of its signatures. It is
+    /// request-local, unless it was linked like one that waited in another
+    /// request (`EntryFacts::awaits`).
     pub(crate) fn publish_delayed(&mut self, class: Rc<Class>) {
         let position = class.index.0 - self.native_count();
-        self.own_name(&class.name.to_ascii_lowercase(), position);
+        if !self.worker.has_entry(position) {
+            self.own_name(&class.name.to_ascii_lowercase(), position);
+        }
         self.insert(class);
     }
 
@@ -659,6 +663,25 @@ impl ClassTable {
         if has_destructor {
             object.expect_destructor();
         }
+        self.track(&object);
+        self.count_allocation();
+        object
+    }
+
+    /// The ids of the next new objects ([`phera_value::ObjectIds::upcoming`]).
+    pub(crate) fn next_ids(&self, ids: &mut [u64]) -> bool {
+        self.recycled.is_empty() && self.ids.upcoming(ids)
+    }
+
+    /// An object that native code has made, with an id that is taken for it.
+    /// Its class has no destructor.
+    pub(crate) fn materialize(
+        &mut self,
+        class: Rc<dyn phera_value::ClassHandle>,
+        id: u32,
+        properties: phera_value::Properties,
+    ) -> Shared<Object> {
+        let object = Shared::new(Object::with_taken_id((&self.ids, id), class, properties));
         self.track(&object);
         self.count_allocation();
         object

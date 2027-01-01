@@ -152,6 +152,7 @@ fn unfinished(
     if let Some(failed) = before {
         let mut read = reads_of(function, *failed, &held);
         if let Instruction::ArrayPush { array, .. }
+        | Instruction::ArrayFill { array, .. }
         | Instruction::ArrayPushReference { array, .. }
         | Instruction::ArraySpread { array, .. }
         | Instruction::ArraySet { array, .. }

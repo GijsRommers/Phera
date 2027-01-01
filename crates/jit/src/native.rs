@@ -5,7 +5,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cranelift_codegen::ir::{AbiParam, types::I64};
+use cranelift_codegen::ir::{AbiParam, Function, Signature, types::I64};
+use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 use phera_value::Value;
@@ -40,6 +41,61 @@ impl Drop for Owner {
             BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
             MODULES.fetch_sub(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// Native code for a loop that calls functions ([`super::loops`]). It is
+/// called in another way than a [`Native`], so it has a type of its own.
+pub(super) struct LoopCode {
+    owner: Owner,
+    entry: FuncId,
+}
+
+impl LoopCode {
+    pub fn bytes(&self) -> usize {
+        self.owner.bytes
+    }
+
+    /// It takes its cells and the work limit.
+    pub fn signature(convention: CallConv) -> Signature {
+        let mut signature = Signature::new(convention);
+        signature.params.extend([AbiParam::new(I64); 2]);
+        signature.returns.push(AbiParam::new(I64));
+        signature
+    }
+
+    /// Compiles what `emit` puts in a function with that signature.
+    pub fn compile(
+        emit: impl FnOnce(&mut Function, TargetFrontendConfig) -> Option<()>,
+    ) -> Option<Self> {
+        let builder = JITBuilder::with_flags(&[("opt_level", "speed")], default_libcall_names());
+        let mut owner = Owner {
+            module: Some(JITModule::new(builder.ok()?)),
+            bytes: 0,
+        };
+        MODULES.fetch_add(1, Ordering::Relaxed);
+        let module = owner.module.as_mut()?;
+        let signature = Self::signature(module.target_config().default_call_conv);
+        let entry = module.declare_anonymous_function(&signature).ok()?;
+        let mut ctx = module.make_context();
+        ctx.func.signature = signature;
+        emit(&mut ctx.func, module.target_config())?;
+        module.define_function(entry, &mut ctx).ok()?;
+        owner.bytes = ctx.compiled_code()?.code_buffer().len();
+        BYTES.fetch_add(owner.bytes, Ordering::Relaxed);
+        module.finalize_definitions().ok()?;
+        Some(Self { owner, entry })
+    }
+
+    pub fn invoke(&self, words: &mut [u64; super::loops::WORDS], budget: u64) -> u64 {
+        type Entry = extern "C" fn(*mut u64, u64) -> u64;
+        let module = self.owner.module.as_ref().unwrap();
+        let address = module.get_finalized_function(self.entry);
+        // Every LoopCode comes from compile, which gives it this signature.
+        // `emit` addresses nothing but `words`, at offsets below WORDS.
+        // SAFETY: signature is Entry's exact ABI, the borrowed owner keeps the code mapped and no address is kept.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
+        entry(words.as_mut_ptr(), budget)
     }
 }
 

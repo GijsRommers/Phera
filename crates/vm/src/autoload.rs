@@ -60,6 +60,17 @@ impl ClassMiss {
         }
     }
 
+    /// The class that waits for the types of its signatures.
+    pub(crate) fn pending(error: &NativeError) -> Option<&PendingClass> {
+        let NativeError::Unwind(Unwind(payload)) = error else {
+            return None;
+        };
+        match &payload.downcast_ref::<Self>()?.failure {
+            MissFailure::MethodSignatures(pending) => Some(pending),
+            _ => None,
+        }
+    }
+
     pub(crate) fn take(error: NativeError) -> Result<Self, NativeError> {
         match error {
             NativeError::Unwind(Unwind(payload)) => payload

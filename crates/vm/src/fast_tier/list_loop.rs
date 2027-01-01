@@ -2117,6 +2117,7 @@ fn fast_op_reads_reg(op: FastOp, reg: u8) -> bool {
         | Op::BranchNotIdentImm
         | Op::IterStart
         | Op::ReturnReg => op.a == reg,
+        Op::NewValue => op.a == reg || op.b == reg || op.imm == i32::from(reg),
         _ => false,
     }
 }

@@ -195,6 +195,63 @@ fn native_forwarders_guard_the_whole_call_before_moving_the_argument() {
     }
 }
 
+/// Each round has a call after the loop's head. A slice that cannot pay for
+/// another one ends at the head and not at the call.
+#[test]
+fn slices_end_between_two_rounds() {
+    let code: Code = vec![
+        I::BinaryInt {
+            op: Op::Add,
+            dst: Reg(1),
+            lhs: Reg(1),
+            rhs: 1,
+        },
+        I::CallDirect {
+            function: FunctionId(0),
+            args: Reg(1),
+            count: 1,
+            dst: Reg(2),
+            result: CallResult::Used,
+            by_copy: true,
+        },
+        I::AssignOp {
+            op: Op::Add,
+            local: Reg(0),
+            src: Reg(2),
+        },
+        I::BinaryIntBranchIf {
+            op: Op::Less,
+            lhs: Reg(1),
+            rhs: 100,
+            target: Target(0),
+        },
+        I::ReturnNull,
+    ]
+    .into();
+    let plan = Plan::resolve(&code, 0, &|_| {
+        Some(Leaf {
+            op: Op::Multiply,
+            rhs: 2,
+            depth: 3,
+        })
+    })
+    .unwrap();
+    let slots = [Some(Value::Int(0)), Some(Value::Int(0)), None];
+    // (budget, rounds): a round costs four units, and the next needs four
+    // to get past its call.
+    for (budget, rounds) in [(8, 2), (9, 2), (11, 2), (12, 3), (500, 100)] {
+        let mut w = plan.layout.load(&slots, &[], &|_| None).unwrap();
+        let native = native::Native::compile(&plan, &w).unwrap();
+        let result = native.invoke(&mut w, budget, &[]);
+        let end = match rounds {
+            100 => (500 - 399) << 32 | 4,
+            _ => 0,
+        };
+        assert_eq!(result, end, "{budget}");
+        assert!(matches!(w.value(0), Some(Value::Int(sum)) if sum == rounds * (rounds + 1)));
+    }
+}
+
 #[test]
 fn same_code_reloads_request_inputs_and_guards_changed_types() {
     let code = vec![
@@ -291,6 +348,7 @@ fn short_loop_exit_commits_and_can_go_in_again() {
         cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 snapshot: None,
                 code: &code,
@@ -455,6 +513,7 @@ fn loops_and_stable_property_offsets() {
         cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 snapshot: None,
                 code: &code,
@@ -659,6 +718,7 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     assert_eq!(native.invoke(&mut window, 3, &[]), 2 << 32 | 2);
     let mut result = None;
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -822,6 +882,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
         cache.run(
             Dispatch::default(),
             Request {
+                loops: None,
                 function: None,
                 snapshot: Some(Snapshot {
                     array,
@@ -866,6 +927,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     assert_eq!(run(&mut w, 3, 8), ((8 << 32) | 4, Some(usize::MAX)));
     let mut out = [None, None, None];
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -902,6 +964,7 @@ fn tier_two_keeps_long_walks_with_a_short_body() {
         code.push(I::Jump { target: Target(0) });
         let array = PhpArray::from_values((0..elements).map(|_| Value::Int(1)), elements);
         tier_two_walks(&Request {
+            loops: None,
             function: None,
             snapshot: Some(Snapshot {
                 array: &array,
@@ -994,6 +1057,7 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
     assert!(matches!(w.value(2), Some(Value::Int(1))));
     let mut out = [None, None, None];
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -1163,6 +1227,7 @@ fn projected_method_rebinds_tags_ownership_and_operation() {
     assert_eq!(native.invoke(&mut w, 2, &slots), (1 << 32) | 3);
     let mut out = None;
     Exit {
+        left: None,
         lookup: None,
         counter: None,
         append: None,
@@ -1329,6 +1394,7 @@ fn coalesce_publishes_only_the_selected_owner_and_rejects_bad_edges() {
         assert_eq!(native.invoke(&mut window, 3, &slots), 3 << 32 | 3);
         let mut written = None;
         Exit {
+            left: None,
             lookup: None,
             counter: None,
             append: None,
@@ -1437,6 +1503,8 @@ fn counter_resumes_before_overflow_and_after_completed_calls() {
     };
     assert_eq!(execute(0, 0, 1), (1, 0, 0, 0));
     assert_eq!(execute(0, 0, 6), (1, 6, 3, 6));
+    // One unit is left, which the call of a fourth round needs.
+    assert_eq!(execute(0, 0, 7), (1, 7, 3, 6));
     assert_eq!(execute(i64::MAX - 1, 0, 10), (1, 2, i64::MAX, i64::MAX));
     assert_eq!(execute(0, i64::MAX, 10), (3, 1, 1, i64::MAX));
     let alias = Method {

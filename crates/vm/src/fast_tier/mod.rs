@@ -228,7 +228,7 @@ pub(crate) enum Op {
     /// `IncDecProp`, a step up or down whose result goes to `a`.
     StaticProp,
     /// A value made outside the loop, into `a`: what `c` says
-    /// ([`NEW_CLASS_CONST`], [`NEW_CONCAT`] or [`NEW_COUNT`]). They share an op
+    /// ([`NEW_CLASS_CONST`] and those after it). They share an op
     /// because every arm of the loop, and every call in it, can cost all the
     /// others the register that the position is kept in.
     NewValue,
@@ -301,6 +301,11 @@ pub(crate) const NEW_CLASS_CONST: u8 = 0;
 pub(crate) const NEW_CONCAT: u8 = 1;
 /// How many elements the array in `b` has.
 pub(crate) const NEW_COUNT: u8 = 2;
+/// The array literal in `a`, whose element at position `imm` gets the value of
+/// `b`. The first time that makes the array, from a constant with its keys.
+pub(crate) const NEW_FILLED: u8 = 3;
+/// The same with a temporary, which is empty afterwards.
+pub(crate) const NEW_FILLED_TAKE: u8 = 4;
 
 /// In `FastOp::c` of [`Op::StaticProp`], above the four steps up and down.
 pub(crate) const STATIC_READ: u8 = 4;
