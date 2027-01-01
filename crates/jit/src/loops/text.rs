@@ -36,10 +36,13 @@ impl Texts {
     }
 
     /// Writes down where the strings are. They stay there as long as `self`
-    /// is not changed.
+    /// is not changed. Native code gives these addresses to the functions
+    /// below as plain numbers, and they make references of them again. So the
+    /// addresses are exposed: the compiler has to assume that the values are
+    /// read there.
     pub fn place(&self, words: &mut [u64; WORDS]) {
         for (&place, text) in self.places.iter().zip(&self.values) {
-            words[usize::from(place)] = std::ptr::from_ref(text).addr() as u64;
+            words[usize::from(place)] = std::ptr::from_ref(text).expose_provenance() as u64;
         }
     }
 
