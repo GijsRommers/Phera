@@ -64,7 +64,6 @@ impl Vm {
             && self.debugger.is_none()
             && self.error_handlers.pending.is_empty()
             && !self.generator_releases_pending()
-            && !self.object_ids.has_due()
             && !self.destructors_due()
             && !self.native_loop_waits();
         if !at_rest

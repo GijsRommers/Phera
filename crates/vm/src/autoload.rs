@@ -41,9 +41,11 @@ impl ActiveLoads {
     /// The innermost load first. Names of one namespace differ at the end.
     fn position(&self, name: &str) -> Option<usize> {
         self.0.iter().rposition(|active| {
-            active.len() == name.len()
-                && std::iter::zip(active.bytes().rev(), name.bytes().rev())
-                    .all(|(a, b)| a.eq_ignore_ascii_case(&b))
+            // A load ends with the name it started with.
+            **active == *name
+                || active.len() == name.len()
+                    && std::iter::zip(active.bytes().rev(), name.bytes().rev())
+                        .all(|(a, b)| a.eq_ignore_ascii_case(&b))
         })
     }
 }
@@ -286,8 +288,13 @@ impl Vm {
     pub(crate) fn asks_autoloaders(&self, name: &str) -> bool {
         !self.autoload.callbacks.is_empty()
             && !name.is_empty()
-            && name.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\\') || byte >= 128
+            // Without an early end, so that it is done for many bytes at once.
+            && name.bytes().fold(true, |valid, byte| {
+                valid
+                    & (byte.is_ascii_alphanumeric()
+                        | (byte == b'_')
+                        | (byte == b'\\')
+                        | (byte >= 128))
             })
     }
 

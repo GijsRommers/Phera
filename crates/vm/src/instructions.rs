@@ -87,7 +87,12 @@ impl Vm {
             I::ReturnChecked { .. } | I::ReturnReference { .. } => {
                 return Ok(Some(BatchExit::Instruction(instruction)));
             }
-            I::Exit { .. } | I::Include { .. } | I::Eval { .. } => {
+            I::Include { dst, path, kind } => {
+                if !self.include_known_file(dst, path, kind)? {
+                    return Ok(Some(BatchExit::Instruction(instruction)));
+                }
+            }
+            I::Exit { .. } | I::Eval { .. } => {
                 return Ok(Some(BatchExit::Instruction(instruction)));
             }
             I::InitCall { function } => self.init_call(function)?,

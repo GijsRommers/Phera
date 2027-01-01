@@ -7,7 +7,7 @@ use phera_extension_api::{NativeError, WorkingDirectory};
 use phera_value::Value;
 
 use crate::include_lookup::{
-    IncludeDirectory, IncludeLookup, RelativeInclude, StreamInclude, path_spelling,
+    IncludeDirectory, IncludeLoad, IncludeLookup, RelativeInclude, StreamInclude, path_spelling,
 };
 use crate::{CodeLoadError, Vm, diagnostics::SourceLocation};
 
@@ -16,6 +16,42 @@ fn empty_path() -> NativeError {
 }
 
 impl Vm {
+    /// An `include` with nothing to wait for, in the interpreter's loop: the
+    /// path is absolute, and the worker has the file and need not look at it
+    /// again. `false` has done nothing, and [`Vm::include`] does it all.
+    ///
+    /// ```php
+    /// spl_autoload_register(function ($class) use ($files) { include $files[$class]; });
+    /// ```
+    #[inline(never)]
+    pub(crate) fn include_known_file(
+        &mut self,
+        destination: Reg,
+        path: Reg,
+        kind: IncludeKind,
+    ) -> Result<bool, NativeError> {
+        if self.include_state.stream_wrappers || !self.error_handlers.pending.is_empty() {
+            return Ok(false);
+        }
+        let Some(Value::String(name)) = self.read_defined_local(path) else {
+            return Ok(false);
+        };
+        let Some(loader) = self.include_state.loader() else {
+            return Ok(false);
+        };
+        let spelling = path_spelling(name.as_bytes());
+        if name.as_bytes().contains(&0) || !Path::new(&spelling).is_absolute() {
+            return Ok(false);
+        }
+        let policy = self.include_state.policy;
+        let load = loader.load_include(IncludeLookup::Absolute(&spelling), policy);
+        let IncludeLoad::Cached(unit) = load else {
+            return Ok(false);
+        };
+        self.enter_include(destination, unit, kind)?;
+        Ok(true)
+    }
+
     /// Execute included top-level code with references to the caller scope.
     pub(crate) async fn include(
         &mut self,
@@ -23,7 +59,7 @@ impl Vm {
         path: Reg,
         kind: IncludeKind,
     ) -> Result<(), NativeError> {
-        let once = matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce);
+        let once = loads_once(kind);
         self.refuse_missing_operand(path, empty_path).await?;
         let name = self.stringify_value(&self.get(path)).await?;
         if name.is_empty() && !once {
@@ -51,7 +87,7 @@ impl Vm {
                 );
             }
         };
-        self.enter_include(destination, unit, once)
+        self.enter_include(destination, unit, kind)
     }
 
     #[cold]
@@ -77,7 +113,7 @@ impl Vm {
             StreamInclude::Unavailable => {
                 self.failed_include(destination, &name.to_string_lossy(), kind, None)?
             }
-            StreamInclude::Compiled(Ok(unit)) => self.enter_include(destination, unit, once)?,
+            StreamInclude::Compiled(Ok(unit)) => self.enter_include(destination, unit, kind)?,
             StreamInclude::Compiled(Err(error)) => {
                 return Err(self.dynamic_compile_failure(error).await);
             }
@@ -89,9 +125,9 @@ impl Vm {
         &mut self,
         destination: Reg,
         unit: std::sync::Arc<phera_bytecode::CompiledUnit>,
-        once: bool,
+        kind: IncludeKind,
     ) -> Result<(), NativeError> {
-        if once && self.include_state.contains(&unit.file) {
+        if loads_once(kind) && self.include_state.contains(&unit.file) {
             self.set(destination, Value::Bool(true));
             return Ok(());
         }
@@ -217,6 +253,10 @@ impl Vm {
         self.functions_declared();
         Ok(())
     }
+}
+
+fn loads_once(kind: IncludeKind) -> bool {
+    matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce)
 }
 
 fn include_name(kind: IncludeKind) -> &'static str {

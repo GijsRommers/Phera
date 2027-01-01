@@ -406,3 +406,77 @@ async fn an_edited_file_takes_its_old_answers_with_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn files_are_included_from_every_place() {
+    let dir = site(
+        "final class Alive { function __construct(public string $name) {}
+             function __destruct() { echo \"~{$this->name} \"; } }
+         function value($file) { $v = 'local'; return [include $file, $v, $added ?? 'none']; }
+         function each($files) { foreach ($files as $file) yield $file => include $file; }",
+        "if ($n > 1) $alive = new Alive('last');
+         spl_autoload_register(function ($class) use ($n) {
+             if ($n === 3) $local = new Alive(\"loading-$class\");
+             include __DIR__.\"/$class.php\";
+         });
+         $files = [__DIR__.'/line.php', __DIR__.'/value.php'];
+         echo json_encode(value($files[1])), ' ';
+         echo json_encode([include_once $files[1], include_once __DIR__.'/once.php',
+             include_once __DIR__.'/once.php', require_once __DIR__.'/once.php']), ' ';
+         foreach (each($files) as $file => $v) echo basename($file), json_encode($v), ' ';
+         echo json_encode(array_map(fn ($f) => include $f, $files)), \"\\n\";
+         try { value(__DIR__.'/throws.php'); } catch (Exception $e) {
+             echo $e->getMessage(), ' ', basename($e->getFile()), ':', $e->getLine(), ' ';
+             foreach ($e->getTrace() as $f) echo $f['function'], isset($f['args']) ? count($f['args']) : '', ' ';
+         }
+         try { new Broken; } catch (Error $e) {
+             echo $e->getMessage(), ' ', basename($e->getFile()), ':', $e->getLine(), \"\\n\";
+         }
+         echo (new Child)->name(), ' ', Child::LIMIT, ' ', $n === 2 ? Other::$count++ : 'no', ' ',
+             $n === 2 ? Other::$count : '', \"\\n\";
+         if (!function_exists('helper')) include __DIR__.'/helper.php';
+         echo helper(), ' ', @include __DIR__.'/missing.php', \"\\n\";
+         echo implode(',', array_slice(array_map('basename', get_included_files()), 9)), \"\\n\";",
+        &[
+            ("value.php", "$v = 'changed'; $added = __LINE__; return basename(__FILE__);"),
+            ("once.php", "static $calls = 0; return ++$calls;"),
+            ("line.php", "\n\nreturn [__LINE__, basename(__DIR__) !== '', isset($v)];"),
+            ("throws.php", "\n$x = new Alive('in-file');\nthrow new Exception('thrown');"),
+            ("Broken.php", "\nclass Broken extends Nowhere {}"),
+            ("Nowhere.php", "class Elsewhere {} echo 'nowhere ';"),
+            ("Child.php", "class Child extends Base implements Named {
+                const LIMIT = self::ONE + 1;
+                function name(): string { return parent::name().'-child'; } }"),
+            ("Base.php", "abstract class Base { const ONE = 1;
+                function name(): string { return static::class; } }"),
+            ("Named.php", "interface Named { function name(): string; }"),
+            ("Other.php", "class Other { static $count = Child::LIMIT; }"),
+            ("helper.php", "function helper() { return __FUNCTION__.__LINE__; }"),
+        ],
+    );
+    let page = |loading: [&str; 2], count: &str, other: &str, last: &str| {
+        format!(
+            "[\"value.php\",\"changed\",1] [true,1,true,true] line.php[3,true,true] \
+             value.php\"value.php\" [[3,true,false],\"value.php\"]\n\
+             ~in-file thrown throws.php:3 include1 value1 nowhere {}\
+             Class \"Nowhere\" not found Broken.php:2\n\
+             {}Child-child 2 {count}\nhelper1 \n\
+             value.php,once.php,line.php,throws.php,Broken.php,Nowhere.php,\
+             Child.php,Base.php,Named.php,{other}helper.php\n{last}",
+            loading[0], loading[1],
+        )
+    };
+    let loading = [
+        "~loading-Nowhere ~loading-Broken ",
+        "~loading-Base ~loading-Named ~loading-Child ",
+    ];
+    check(
+        &dir,
+        [
+            &page(["", ""], "no ", "", ""),
+            &page(["", ""], "2 3", "Other.php,", "~last "),
+            &page(loading, "no ", "", "~last "),
+        ],
+    )
+    .await;
+}
