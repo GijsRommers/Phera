@@ -267,8 +267,11 @@ impl Vm {
 }
 
 /// The state of a closure made of a function or method.
-pub(crate) fn callable_state(callee: crate::calls::call_state::Callee) -> ClosureState {
+pub(crate) fn callable_state(mut callee: crate::calls::call_state::Callee) -> ClosureState {
     use crate::calls::call_state::CallTarget;
+    if let CallTarget::Magic(magic) = &mut callee.target {
+        Rc::make_mut(magic).wrapped = true;
+    }
     let (context, is_static) = match &callee.target {
         CallTarget::Method { context, method } => (Some(context.clone()), method.is_static),
         CallTarget::Magic(magic) => (Some(magic.context.clone()), magic.method.is_static),

@@ -180,6 +180,7 @@ impl Vm {
                 written: written.into(),
                 method,
                 context,
+                wrapped: false,
             })),
         })
     }
