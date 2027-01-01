@@ -10,10 +10,13 @@
 //! functions, intrinsics, methods, callables resolved from values, and the
 //! function a closure object wraps.
 
-use phera_value::Shared;
+use phera_value::{Object, Shared};
 use std::rc::Rc;
 
 use phera_extension_api::NativeId;
+
+use crate::classes::{Class, Invocation};
+use crate::code_table::FunctionIndex;
 
 /// A signature and target resolved once for a symbol in this request.
 #[derive(Clone)]
@@ -22,6 +25,47 @@ pub(crate) struct Callee {
     pub(crate) name: Rc<str>,
     pub(crate) parameters: Rc<[ParameterSpec]>,
     pub(crate) target: CallTarget,
+}
+
+thread_local! {
+    static UNRESOLVED: Callee = Callee {
+        argument_binding: Default::default(),
+        name: "".into(),
+        parameters: [].into(),
+        target: CallTarget::User(FunctionIndex(u32::MAX)),
+    };
+}
+
+impl Callee {
+    /// What a native loop has before it knows the first method it calls.
+    pub(crate) fn unresolved() -> Self {
+        UNRESOLVED.with(Self::clone)
+    }
+
+    /// Turns a method that a native loop called into the same method of
+    /// `object`. `false`, with nothing changed, when this is another method
+    /// or one of another class.
+    pub(crate) fn rebind(&mut self, object: &Shared<Object>, name: &str) -> bool {
+        let CallTarget::Method { method, context } = &mut self.target else {
+            return false;
+        };
+        let class = object.class.as_any().downcast_ref::<Class>();
+        let same = class.is_some_and(|class| std::ptr::eq(class, &*context.called))
+            && context.invocation == Invocation::Method
+            && method.name.eq_ignore_ascii_case(name);
+        if same {
+            context.receiver = Some(object.clone());
+        }
+        same
+    }
+
+    /// Lets go of the object a method was called on, until the next
+    /// [`Self::rebind`].
+    pub(crate) fn release_receiver(&mut self) {
+        if let CallTarget::Method { context, .. } = &mut self.target {
+            context.receiver = None;
+        }
+    }
 }
 
 // A general call pushes its callee onto the callee stack and takes it off

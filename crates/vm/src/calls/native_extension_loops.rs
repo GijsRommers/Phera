@@ -17,18 +17,31 @@
 //! The call is taken only when it is plain (no named arguments, no error
 //! handler waiting to run) and every callback resolves without the
 //! autoloader to PHP code that runs as an ordinary frame; otherwise it runs
-//! the function's async handler as before. A callback that throws unwinds
+//! the function's async handler as before.
+//!
+//! ```php
+//! json_encode($rows);   // calls jsonSerialize() of each row that has one
+//! ```
+//!
+//! Such a built-in has no callbacks to resolve before it starts. It names
+//! the object and the method when it gets there (`LoopStep::CallMethod`),
+//! and the method is entered in the same way.
+//!
+//! A callback that throws unwinds
 //! its frame, and the state finishes what PHP still does on the way out
 //! (`CallbackLoop::abandon`) before the exception goes on.
 
 use phera_bytecode::Reg;
 use phera_extension_api::{CallbackLoop, Context, FunctionEntry, LoopStep};
 use phera_extension_api::{NativeError, value::Value};
+use phera_value::{Object, Shared};
 
 use crate::Vm;
+use crate::calls::call_state::Callee;
+use crate::calls::callback_binding::ArgumentOrigin;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::native_loop_steps::{LoopArguments, LoopTurn};
-use crate::calls::native_loops::{ExtensionLoop, Kind, NativeLoop};
+use crate::calls::native_loops::{ExtensionLoop, Kind, NativeLoop, Wanted};
 use crate::error_traces::NativeCaller;
 
 impl Vm {
@@ -79,13 +92,15 @@ impl Vm {
             name: entry.name,
             arguments,
         });
-        let callee = callees[0].clone();
+        let callee = callees
+            .first()
+            .map_or_else(Callee::unresolved, Callee::clone);
         let depth = self.call_stack.depth() + 1;
         let extension = ExtensionLoop {
             state: Some(state),
             callees,
-            current: 0,
-            wants_string: None,
+            current: Some(0),
+            wants: None,
         };
         self.call_stack.native_loops.push(NativeLoop {
             extension: Some(Box::new(extension)),
@@ -96,10 +111,7 @@ impl Vm {
     }
 
     /// The callbacks resolved, when each runs on the frame stack.
-    fn loop_callees(
-        &mut self,
-        callbacks: &[Value],
-    ) -> Option<Vec<crate::calls::call_state::Callee>> {
+    fn loop_callees(&mut self, callbacks: &[Value]) -> Option<Vec<Callee>> {
         let mut callees = Vec::with_capacity(callbacks.len());
         for callback in callbacks {
             if !self.callable_ready_for_loop(callback) {
@@ -111,12 +123,19 @@ impl Vm {
             }
             callees.push(callee);
         }
-        (!callees.is_empty()).then_some(callees)
+        Some(callees)
     }
 
     /// A callback of an extension's native loop returned `value`: its next
     /// step.
     pub(super) fn resume_extension_loop(&mut self, value: Value) -> Result<(), NativeError> {
+        // The object whose method ran goes when the built-in lets go of it.
+        if let Some(native_loop) = self.call_stack.native_loops.last_mut()
+            && let Some(extension) = &native_loop.extension
+            && extension.current.is_none()
+        {
+            native_loop.callee.release_receiver();
+        }
         self.extension_loop_step(|state, context| state.resume(context, value))
     }
 
@@ -130,8 +149,8 @@ impl Vm {
     }
 
     /// Whether the innermost native loop goes on with the pending callbacks:
-    /// it waits for a string (`LoopStep::Stringify`, or an argument of its
-    /// callback), or was delayed. Not while PHP code runs that it waits for.
+    /// it waits for what it asked for (`Wanted`), for an argument of its
+    /// callback as a string, or was delayed. Not while PHP code runs that it waits for.
     pub(crate) fn native_loop_waits(&self) -> bool {
         self.call_stack
             .native_loops
@@ -146,7 +165,7 @@ impl Vm {
                     || native_loop
                         .extension
                         .as_ref()
-                        .is_some_and(|extension| extension.wants_string.is_some())
+                        .is_some_and(|extension| extension.wants.is_some())
             })
     }
 
@@ -161,9 +180,9 @@ impl Vm {
         self.required_declaration_failure(error, declaration)
     }
 
-    /// Goes on with a native loop that waits. The string it asked for is
-    /// made here: the object's `__toString()` runs with the pending
-    /// callbacks. When it throws, the built-in ends with that.
+    /// Goes on with a native loop that waits. What it asked for is done
+    /// here: the object's `__toString()` runs with the pending callbacks.
+    /// When it throws, the built-in ends with that.
     pub(crate) async fn continue_waiting_native_loop(&mut self) -> Result<(), NativeError> {
         if let Some(state) = self.call_stack.native_loops.last_mut()
             && let Some(turn) = state.delayed.take()
@@ -180,14 +199,26 @@ impl Vm {
         if self.take_waiting_loader() {
             return Box::pin(self.call_waiting_loader()).await;
         }
-        let Some(value) = self
+        let Some(wanted) = self
             .extension_loop()
-            .and_then(|extension| extension.wants_string.take())
+            .and_then(|extension| extension.wants.take())
         else {
             return Ok(());
         };
-        match self.stringify_value(&value).await {
-            Ok(text) => self.resume_extension_loop(Value::String(text)),
+        let answer = match wanted {
+            Wanted::Text(value) => self.stringify_value(&value).await.map(Value::String),
+            Wanted::Method(callee) => self.invoke_resolved_callable(*callee, []).await,
+            Wanted::View(request) => {
+                let destination = self.end_native_loop()?;
+                let result = Box::pin(self.drive_view_request(destination, *request)).await?;
+                if let Some(value) = result {
+                    self.set(destination, value);
+                }
+                return Ok(());
+            }
+        };
+        match answer {
+            Ok(value) => self.resume_extension_loop(value),
             Err(error) => {
                 self.record_loop_failure(&error);
                 self.abandon_native_loop();
@@ -221,11 +252,11 @@ impl Vm {
         extension.state = Some(state);
         match next {
             LoopStep::Call { callback, argument } => {
-                if callback != extension.current {
+                if extension.current != Some(callback) {
                     let Some(callee) = extension.callees.get(callback).cloned() else {
                         return Err(internal_error!("native loop callback"));
                     };
-                    extension.current = callback;
+                    extension.current = Some(callback);
                     if let Some(native_loop) = self.call_stack.native_loops.last_mut() {
                         native_loop.callee = callee;
                     }
@@ -237,26 +268,90 @@ impl Vm {
                 }
                 self.take_loop_turn(turn)
             }
+            LoopStep::CallMethod { object, method } => {
+                extension.current = None;
+                match self.loop_method(object, method) {
+                    Ok(()) => self.call_method_from_loop(warned),
+                    Err(error) => Err(self.end_failed_loop(error)),
+                }
+            }
             LoopStep::Stringify(value) => {
-                extension.wants_string = Some(value);
+                extension.wants = Some(Wanted::Text(value));
+                self.pending_callbacks = true;
+                Ok(())
+            }
+            LoopStep::View(request) => {
+                extension.wants = Some(Wanted::View(Box::new(request)));
                 self.pending_callbacks = true;
                 Ok(())
             }
             LoopStep::Done(Ok(value)) => {
-                let Some(native_loop) = self.call_stack.native_loops.pop() else {
-                    return Err(internal_error!("native loop"));
-                };
-                self.finish_native_loop_site();
-                self.set(native_loop.destination, value);
+                let destination = self.end_native_loop()?;
+                self.set(destination, value);
                 Ok(())
             }
             LoopStep::Done(Err(error)) => {
                 self.record_loop_failure(&error);
-                self.call_stack.native_loops.pop();
-                self.finish_native_loop_site();
+                self.end_native_loop()?;
                 Err(error)
             }
         }
+    }
+
+    /// The innermost native loop has nothing left to do. The answer is the
+    /// register of its caller that its result goes to.
+    fn end_native_loop(&mut self) -> Result<Reg, NativeError> {
+        let Some(native_loop) = self.call_stack.native_loops.pop() else {
+            return Err(internal_error!("native loop"));
+        };
+        self.finish_native_loop_site();
+        Ok(native_loop.destination)
+    }
+
+    /// Makes `method` of `object` what the innermost native loop calls. Rows
+    /// of one class share what the first one found.
+    fn loop_method(
+        &mut self,
+        object: Shared<Object>,
+        method: &'static str,
+    ) -> Result<(), NativeError> {
+        if let Some(native_loop) = self.call_stack.native_loops.last_mut()
+            && native_loop.callee.rebind(&object, method)
+        {
+            return Ok(());
+        }
+        let callee = self.protocol_method(object, method)?;
+        if let Some(native_loop) = self.call_stack.native_loops.last_mut() {
+            native_loop.origin = callee.argument_binding.origin(ArgumentOrigin::Callback);
+            native_loop.callee = callee;
+        }
+        Ok(())
+    }
+
+    /// Enters a method that the innermost native loop asked for. PHP calls
+    /// it before the destructor of what the built-in let go of since the
+    /// last one would be late, so that one runs first.
+    fn call_method_from_loop(&mut self, warned: bool) -> Result<(), NativeError> {
+        let Some(native_loop) = self.call_stack.native_loops.last() else {
+            return Err(internal_error!("native loop"));
+        };
+        let waits =
+            self.refuse_next_call || !self.callback_runs_on_the_frame_stack(&native_loop.callee);
+        let delayed = warned || self.destructors_due();
+        if waits {
+            let callee = Box::new(native_loop.callee.clone());
+            if let Some(extension) = self.extension_loop() {
+                extension.wants = Some(Wanted::Method(callee));
+            }
+            self.pending_callbacks = true;
+            return Ok(());
+        }
+        let turn = LoopTurn::Call(LoopArguments::default());
+        if delayed {
+            self.delay_native_loop(turn);
+            return Ok(());
+        }
+        self.take_loop_turn(turn)
     }
 
     /// The warnings a step queued for a PHP error handler come from the

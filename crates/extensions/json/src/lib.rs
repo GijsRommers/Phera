@@ -95,7 +95,10 @@ impl Extension for Json {
             Param::new("flags", ParamType::Int).optional(),
             Param::new("depth", ParamType::Int).optional(),
         ];
-        registry.function_with_callback_frame("json_encode", ENCODE, encode::json_encode);
+        registry.function_with_callback_loop(
+            FunctionEntry::asynchronous("json_encode", ENCODE, encode::json_encode),
+            encode::stepped::start,
+        );
         registry.register_lean_selector("json_encode", |slots| {
             encode::can_encode_sync(slots).then_some(LeanPair {
                 values: encode::encode_sync,
