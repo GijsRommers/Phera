@@ -1685,6 +1685,22 @@ impl CodeTable {
         }
     }
 
+    /// Tier 2 offered a loop over numbers to native code, which `accepted` it
+    /// if it ran for long.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn offered(&self, offered: crate::fast_tier::stack::Offered, accepted: bool) {
+        if let Some(crate::fast_tier::FastEntry::Compiled(fast)) =
+            self.fast_tier.borrow().get(offered.function.index())
+            && let Some(Some(offer)) = fast.offers.get(offered.index)
+        {
+            offer.done(accepted);
+        }
+    }
+
     /// Lazily compile a newly reached Tier-2 callee (e.g. a cross-unit method
     /// or constructor) without requiring it to contain its own hot loop.
     #[cold]

@@ -66,6 +66,7 @@ fn changed_by(op: FastOp, static_calls: &[StaticCall], argument_registers: &[u8]
     match op.op {
         // These work on several registers, or on an array where it is.
         Op::EnterScalarLoop
+        | Op::OfferScalarLoop
         | Op::EnterListLoop
         | Op::ArrSetInt
         | Op::Arr2DSetInt

@@ -36,6 +36,7 @@ mod temporaries;
 mod tests;
 
 pub(super) use build::build;
+pub use build::calculates;
 use phera_bytecode::{Code, ConstId, Function, PathId, Reg, TypeMask};
 use phera_value::{ClassHandle, Object, Properties, Shared, Value};
 use std::rc::Rc;

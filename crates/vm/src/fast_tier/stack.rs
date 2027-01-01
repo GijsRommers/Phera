@@ -191,6 +191,37 @@ impl PendingNew {
     }
 }
 
+/// Tier 2 runs this many rounds of a loop over numbers before it offers the
+/// rest to native code.
+pub(crate) const OFFER_AFTER: usize = 64;
+
+/// What native code must run then to be worth it. Going in and out costs about
+/// 2,650 cycles, and a round of such a loop saves about 32.
+#[cfg(all(
+    feature = "runtime-jit",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) const WORTH_OFFERING: usize = 96;
+
+/// A loop over numbers that Tier 2 left for native code.
+#[cfg_attr(
+    not(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy)]
+pub(crate) struct Offered {
+    pub(crate) function: crate::code_table::FunctionIndex,
+    /// Its place in the `scalar_loops` of the function.
+    pub(crate) index: usize,
+    /// The work done since the last yield.
+    pub(crate) work: usize,
+}
+
 /// Cold scratch buffers shared behind one pointer in `run_fast` so list-loop
 /// unboxing, pending `new` expressions, and buffered `echo` add zero extra
 /// live registers to the hot Tier-2 dispatch loop.
@@ -212,6 +243,11 @@ pub(crate) struct FastScratch {
     /// a later write of the same bytes is the same as writing them now (see
     /// `EchoGate::allows`).
     pub(crate) echo_open: bool,
+    /// Whether native code may go on with a loop over numbers that runs for
+    /// longer than [`OFFER_AFTER`] rounds.
+    pub(crate) offers: bool,
+    /// Tier 2 stopped at the start of this one.
+    pub(crate) offered: Option<Offered>,
     /// The `foreach` loops that run in the frame Tier 2 is about to enter.
     pub(crate) loops: Vec<Waiting>,
 }
@@ -290,6 +326,8 @@ impl<const DUE: bool> FastStack<DUE> {
                 pending_news: Vec::new(),
                 echo: Vec::new(),
                 echo_open: false,
+                offers: false,
+                offered: None,
                 loops: Vec::new(),
             },
         }

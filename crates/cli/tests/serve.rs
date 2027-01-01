@@ -380,23 +380,26 @@ fn a_long_computation_lets_other_requests_through() {
         &[
             (
                 "slow.php",
-                "<?php $s = 0; for ($i = 0; $i < 30000000; $i++) { $s += $i % 7; } echo $s;",
+                "<?php $s = 0; for ($i = 0; $i < 70000000; $i++) { $s += $i % 7; } echo $s;",
             ),
             ("quick.php", "<?php echo 'quick';"),
         ],
     );
+    // The first request also starts the worker.
+    assert_eq!(served.get("/quick.php"), (200, "quick".to_string()));
     std::thread::scope(|scope| {
         let slow = scope.spawn(|| {
             let started = std::time::Instant::now();
             (served.get("/slow.php"), started.elapsed())
         });
         // Give the slow request time to start, then ask for the quick one.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let started = std::time::Instant::now();
         assert_eq!(served.get("/quick.php"), (200, "quick".to_string()));
         let quick_took = started.elapsed();
+        assert!(!slow.is_finished(), "nothing was running beside it");
         let (slow_response, slow_took) = slow.join().expect("slow client");
-        assert_eq!(slow_response, (200, "89999995".to_string()));
+        assert_eq!(slow_response, (200, "210000000".to_string()));
         assert!(
             quick_took * 4 < slow_took,
             "the quick request took {quick_took:?}, the slow one {slow_took:?}"

@@ -2296,6 +2296,21 @@ fn lower_body(
         facts.parameters as usize,
     );
 
+    // Last, as the passes above look for `EnterScalarLoop`.
+    let mut offers: Vec<Option<crate::fast_tier::HandOver>> = Vec::new();
+    offers.resize_with(scalar_loops.len(), Option::default);
+    for (op, &start) in ops.iter_mut().zip(&bc_ip) {
+        let index = op.imm as usize;
+        if op.op == Op::EnterScalarLoop
+            // One instruction is counted, without running the rounds.
+            && scalar_loops[index].ops.len() > 1
+            && calculates(code.function(self_idx), start as usize)
+        {
+            op.op = Op::OfferScalarLoop;
+            offers[index] = Some(crate::fast_tier::HandOver::default());
+        }
+    }
+
     let enterable = facts.shape == FunctionShape::Plain
         && facts.takes_values_only()
         && facts.parameters as usize <= MAX_FAST_REGS;
@@ -2348,9 +2363,29 @@ fn lower_body(
             bound_names,
             hand_over: has_native_loop(code.function(self_idx))
                 .then(crate::fast_tier::HandOver::default),
+            offers: offers.into_boxed_slice(),
         },
         direct_callees,
     ))
+}
+
+/// Whether native code takes the loop over numbers at `start` as a whole.
+fn calculates(function: &Function, start: usize) -> bool {
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    return phera_jit::runtime_enabled() && phera_jit::loops::calculates(function, start);
+    #[cfg(not(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = (function, start);
+        false
+    }
 }
 
 /// Whether native code may go on with a loop of `function`.
