@@ -38,7 +38,7 @@ impl Vm {
         };
         let caller_location = runs_no_php.then(|| self.diagnostic_location.replace(declared_at));
         let result = types::coerce_in_scope(
-            value.deref().clone(),
+            value.clone(),
             declaration_type,
             self.strict_types().into(),
             self,

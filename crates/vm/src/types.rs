@@ -137,10 +137,17 @@ pub(crate) fn coerce(
     checking: TypeChecking,
     vm: &mut Vm,
 ) -> NativeResult {
+    let value = match value {
+        Value::Reference(_) => value.deref().clone(),
+        value => value,
+    };
     coerce_in_scope(value, declaration_type, checking, vm, None)
 }
 
 /// Callable declarations use the declaring function's scope, even during argument binding.
+/// A `value` that is a reference, of a by-reference parameter or result, gets
+/// the converted value too. A typed property can hold it as well: PHP then
+/// converts nothing and refuses the value.
 pub(crate) fn coerce_in_scope(
     value: Value,
     declaration_type: &Type,
@@ -150,6 +157,7 @@ pub(crate) fn coerce_in_scope(
 ) -> NativeResult {
     // Mirrors deref().clone() without a redundant retain/release for already
     // owned values. Reference cells still produce a detached value snapshot.
+    let held = vm.held_by_type(&value);
     let value = match value {
         Value::Reference(_) => value.deref().clone(),
         _ => value,
@@ -176,6 +184,9 @@ pub(crate) fn coerce_in_scope(
                 .is_ok())
     {
         return Ok(value);
+    }
+    if held.is_some() {
+        return Err(type_mismatch(&value, declaration_type));
     }
     let mut diagnostics = crate::diagnostics::OperatorDiagnostics::new(vm);
     if mask.intersects(TypeMask::FLOAT) && value.is_int() {

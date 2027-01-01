@@ -68,7 +68,7 @@ impl Vm {
                 .return_type
                 .and_then(|ty| frame.unit().types.get(ty.index()))
                 .is_some_and(|ty| {
-                    self.needs_string_coercion(value, ty, function.strict_types.into())
+                    self.needs_string_passed(value, ty, function.strict_types.into())
                         || self.needs_callable_class(value, ty)
                 })
         })

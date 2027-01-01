@@ -34,6 +34,8 @@ use std::task::{Context, Poll, Waker};
 use phera_extension_api::{NativeError, zend_sort};
 use phera_value::{ArrayKey, Diagnostics, PhpArray, Value};
 
+use crate::calls::native_loop_steps::callback_value;
+
 /// Which of the three, as the general `usort` names them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UserSort {
@@ -187,7 +189,7 @@ impl NativeSort {
     fn argument(&self, index: usize) -> Value {
         match (self.sort, self.entries.get(index)) {
             (UserSort::Keys, Some((key, _))) => Value::from(key.clone()),
-            (_, Some((_, value))) => value.clone(),
+            (_, Some((_, value))) => callback_value(value),
             (_, None) => Value::Null,
         }
     }

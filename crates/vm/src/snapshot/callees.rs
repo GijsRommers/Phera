@@ -48,6 +48,7 @@ impl ForkCopy for CallTarget {
                 written: call.written.clone(),
                 method: call.method.clone(),
                 context: call.context.fork_copy(fork),
+                wrapped: call.wrapped,
             })),
             CallTarget::User(_) | CallTarget::Native(_) | CallTarget::Intrinsic(_) => self.clone(),
         }

@@ -18,6 +18,19 @@ pub(crate) struct MagicCall {
     pub(crate) written: String,
     pub(crate) method: Rc<Method>,
     pub(crate) context: MethodContext,
+    /// Called through a closure (`$object->missing(...)`), whose wrapper
+    /// takes values. `[$object, 'missing']` keeps the references in an array
+    /// of arguments.
+    pub(crate) wrapped: bool,
+}
+
+impl MagicCall {
+    fn argument(&self, value: Value) -> Value {
+        match value {
+            Value::Reference(_) if self.wrapped => value.deref().clone(),
+            value => value,
+        }
+    }
 }
 
 impl Vm {
@@ -48,12 +61,13 @@ impl Vm {
         // positions came after one with names.
         for index in 0..call.sent as usize {
             if !named.iter().any(|(offset, _)| *offset == index) {
-                arguments.push(self.registers.take(slots.slot(index)))?;
+                let value = self.registers.take(slots.slot(index));
+                arguments.push(magic.argument(value))?;
             }
         }
         for (offset, key) in named {
             let value = self.registers.take(slots.slot(offset));
-            arguments.insert(ArrayKey::String(key), value);
+            arguments.insert(ArrayKey::String(key), magic.argument(value));
         }
         self.registers.truncate(call.start());
         let signature = magic.method.signature(&self.code);

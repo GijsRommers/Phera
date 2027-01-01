@@ -224,9 +224,10 @@ fn not_iterable() -> NativeError {
 }
 
 /// By-value callbacks observe the current referent, while a kept entry
-/// of array_filter retains the original reference in the result.
+/// of array_filter retains the original reference in the result. Nothing
+/// that the callback does to its parameter reaches the variable behind it.
 #[inline]
-fn callback_value(element: &Value) -> Value {
+pub(super) fn callback_value(element: &Value) -> Value {
     match element {
         Value::Reference(_) => element.deref().clone(),
         element => element.duplicate(),

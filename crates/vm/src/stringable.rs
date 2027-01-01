@@ -87,6 +87,12 @@ impl Vm {
             && !self.matches_class_type(value, ty)
     }
 
+    /// [`Self::needs_string_coercion`] of an argument or a result, which can
+    /// be a reference. PHP converts nothing that a typed property holds too.
+    pub(crate) fn needs_string_passed(&self, value: &Value, ty: &Type, mode: TypeChecking) -> bool {
+        self.needs_string_coercion(value, ty, mode) && self.held_by_type(value).is_none()
+    }
+
     pub(crate) async fn coerce_stringable(&mut self, value: Value) -> NativeResult {
         let Some(string) = self.object_to_string(&value).await? else {
             return Ok(value);
