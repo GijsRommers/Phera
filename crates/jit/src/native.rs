@@ -87,15 +87,15 @@ impl LoopCode {
         Some(Self { owner, entry })
     }
 
-    pub fn invoke(&self, cells: &mut [u64; super::loops::CELLS], budget: u64) -> u64 {
+    pub fn invoke(&self, words: &mut [u64; super::loops::WORDS], budget: u64) -> u64 {
         type Entry = extern "C" fn(*mut u64, u64) -> u64;
         let module = self.owner.module.as_ref().unwrap();
         let address = module.get_finalized_function(self.entry);
         // Every LoopCode comes from compile, which gives it this signature.
-        // `emit` addresses nothing but `cells`, at offsets below CELLS words.
+        // `emit` addresses nothing but `words`, at offsets below WORDS.
         // SAFETY: signature is Entry's exact ABI, the borrowed owner keeps the code mapped and no address is kept.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
-        entry(cells.as_mut_ptr(), budget)
+        entry(words.as_mut_ptr(), budget)
     }
 }
 

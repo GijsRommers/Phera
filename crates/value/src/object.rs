@@ -201,7 +201,16 @@ impl Object {
         class: Rc<dyn ClassHandle>,
         properties: Properties,
     ) -> Self {
-        let id = ids.take();
+        Self::with_taken_id((ids, ids.take()), class, properties)
+    }
+
+    /// The same with an id that is taken already ([`ObjectIds::take_many`]).
+    #[inline(always)]
+    pub fn with_taken_id(
+        (ids, id): (&Rc<ObjectIds>, u32),
+        class: Rc<dyn ClassHandle>,
+        properties: Properties,
+    ) -> Self {
         Object {
             id,
             class,
@@ -332,6 +341,21 @@ impl Object {
         properties.clear_values_keep_layout()
     }
 
+    /// Whether nothing belongs to this object but its declared properties: no
+    /// other ones, no destructor, no native state and nothing in a `WeakMap`.
+    pub fn is_only_properties(&self) -> bool {
+        self.destruction.get() == Destruction::Never
+            && self.pool.as_ref().is_some_and(|hold| !hold.incarnated)
+            && !self.has_attachments()
+            && self
+                .native
+                .try_borrow()
+                .is_ok_and(|native| native.is_none())
+            && self
+                .with_properties(|properties| properties.others().is_none())
+                .unwrap_or(false)
+    }
+
     /// Re-initialize a recycled object shell from its class's property template.
     #[inline]
     pub fn init_recycled_from_template(&self, template: &Properties) -> bool {
@@ -450,6 +474,15 @@ impl Object {
                 Ok(None)
             }
             Some(None) => Err(value),
+        }
+    }
+
+    /// Gives several declared slots their values. What they held runs no code
+    /// when it goes.
+    pub fn set_slots(&self, values: impl IntoIterator<Item = (u16, Option<Value>)>) {
+        self.intact.set(false);
+        if let Ok(mut properties) = self.properties.try_borrow_mut() {
+            properties.set_slots(values);
         }
     }
 
@@ -582,6 +615,58 @@ impl ObjectIds {
         }
         state.highest = state.highest.saturating_add(1);
         state.highest
+    }
+
+    /// The ids that the next new objects get, the last one first. False when
+    /// that cannot be told: ids are not reused any more, or one that is free
+    /// waits for a destructor.
+    pub fn upcoming(&self, ids: &mut [u64]) -> bool {
+        let state = self.state.borrow();
+        if state.no_reuse || self.doomed.holds_released() {
+            return false;
+        }
+        let mut highest = state.highest;
+        let mut free = state.free.iter().rev();
+        for id in ids.iter_mut().rev() {
+            *id = u64::from(free.next().copied().unwrap_or_else(|| {
+                highest = highest.saturating_add(1);
+                highest
+            }));
+        }
+        true
+    }
+
+    /// Takes the ids that [`Self::upcoming`] told, for objects that have been
+    /// made and freed since.
+    pub fn take_many(&self, count: usize) {
+        for _ in 0..count {
+            self.take();
+        }
+    }
+
+    /// The end of [`Self::take_many`]: `free` has the ids that are free again,
+    /// the last one first. `gone` of them came back in the meantime, because
+    /// the objects that had them were freed.
+    pub fn settle(&self, gone: usize, free: &[u32]) {
+        let mut state = self.state.borrow_mut();
+        let kept = state.free.len().saturating_sub(gone);
+        state.free.truncate(kept);
+        let mut free = free;
+        // An id above all others that was never used is no free one.
+        while state.free.is_empty()
+            && let [first, rest @ ..] = free
+            && *first == state.highest
+        {
+            state.highest -= 1;
+            free = rest;
+        }
+        state.free.extend_from_slice(free);
+        self.free_len.set(state.free.len() as u32);
+        let epoch = self.free_epoch.get();
+        if epoch != u64::MAX {
+            let next = epoch.wrapping_add(1);
+            self.free_epoch.set(if next == u64::MAX { 0 } else { next });
+        }
     }
 
     /// An object is gone, with what it held: its id is free for reuse. An

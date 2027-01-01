@@ -17,6 +17,18 @@
 //! What the code relies on is checked at each entry: the types of what it
 //! reads, which registers hold the same object, and which function each call
 //! reaches. It holds no number or address that belongs to a request.
+//!
+//! An object that the loop makes with `new` is no more than the values of its
+//! properties and its id (`spl_object_id`). The VM makes the ones that are
+//! still alive when the loop is left. PHP gives the id of an object that has
+//! gone to the next new one, so the code keeps the ids that come next:
+//!
+//! ```php
+//! for ($i = 0; $i < 3; $i++) {
+//!     $p = new Point($i, 0);   // the old $p goes after the new one is made
+//! }
+//! var_dump($p);                // #1, with #2 in between
+//! ```
 
 mod build;
 #[cfg(test)]
@@ -24,15 +36,30 @@ mod tests;
 
 pub(super) use build::build;
 use phera_bytecode::{Code, ConstId, Function, PathId, Reg, TypeMask};
-use phera_value::{Object, Shared, Value};
+use phera_value::{ClassHandle, Object, Properties, Shared, Value};
+use std::rc::Rc;
 
 /// The registers of the running function that a loop may use.
 const REGISTERS: usize = 64;
 /// The properties that it may use.
 const PROPERTIES: usize = 32;
-/// One word for each: first the registers, then the properties.
-pub(super) const CELLS: usize = REGISTERS + PROPERTIES;
+/// The registers and properties that exist outside the loop.
+const CELLS: usize = REGISTERS + PROPERTIES;
 const OBJECTS: usize = 8;
+/// How many objects made by the loop are alive at a time, and how many
+/// properties each can have.
+const MADE: usize = 8;
+const MEMBERS: usize = 8;
+/// The classes that a loop makes objects of, after those of its `OBJECTS`.
+const CLASSES: usize = OBJECTS + 8;
+/// What native code reads and writes, one word for each: the cells, the ids
+/// that come next (the last one first), and each made object with its id and
+/// its properties.
+pub(super) const WORDS: usize = CELLS + MADE + MADE * (1 + MEMBERS);
+
+fn id_word(object: usize) -> usize {
+    CELLS + MADE + object * (1 + MEMBERS)
+}
 const CALLS: usize = 64;
 /// How deep calls go, and how many instructions there are in all.
 const DEPTH: usize = 4;
@@ -49,8 +76,10 @@ enum Kind {
     Bool,
     Int,
     Float,
-    /// One of the objects of the loop.
+    /// One of the objects that were there before the loop.
     Object(u8),
+    /// One that the loop has made, by its number.
+    Made(u8),
     /// Something that the loop cannot use.
     Other,
 }
@@ -97,13 +126,25 @@ pub struct Callee<'a> {
     pub returns: Option<TypeMask>,
 }
 
+/// The class of an object.
+pub type ClassOf<'a> = &'a Rc<dyn ClassHandle>;
+
 /// The function that a call is made from.
 #[derive(Clone, Copy)]
 pub struct Caller<'a> {
     pub function: u32,
     /// It is the running function, not a callee without a frame.
     pub running: bool,
-    pub this: Option<&'a Object>,
+    /// The class of its `$this`.
+    pub this: Option<ClassOf<'a>>,
+}
+
+/// What `new` makes.
+pub struct New<'a> {
+    pub class: Rc<dyn ClassHandle>,
+    /// The properties as they are before the constructor runs.
+    pub properties: &'a Properties,
+    pub constructor: Option<u32>,
 }
 
 /// The function that a call reaches.
@@ -120,6 +161,8 @@ pub struct Property {
     pub slot: u16,
     /// What may be stored in it as it is, nothing if the function may not write.
     pub takes: Option<TypeMask>,
+    /// The same for a readonly property that has no value yet.
+    pub first: Option<TypeMask>,
 }
 
 /// Where a loop finds one of its objects.
@@ -144,34 +187,92 @@ pub trait Host {
     fn object(&self, source: Source) -> Option<&Shared<Object>>;
     /// The function that the call at `ip` of `caller` reaches, on `receiver`
     /// if it names an object.
-    fn target(&self, caller: Caller<'_>, ip: usize, receiver: Option<&Object>) -> Option<Reached>;
+    fn target(
+        &self,
+        caller: Caller<'_>,
+        ip: usize,
+        receiver: Option<ClassOf<'_>>,
+    ) -> Option<Reached>;
+    /// What the `new` at `ip` of `caller` makes. `None` if that does more than
+    /// making the object and calling a constructor written in PHP.
+    fn made_by(&self, caller: Caller<'_>, ip: usize) -> Option<New<'_>>;
+    /// Whether nothing of a class runs when its properties are used or its
+    /// objects come and go, also when a property has no value: it has no magic
+    /// methods, no hooks and nothing from a class that is not written in PHP.
+    fn is_plain(&self, class: ClassOf<'_>) -> bool;
+    /// The ids that new objects would get, the last one first. False when
+    /// ids are not given out in that order.
+    fn next_ids(&self, ids: &mut [u64]) -> bool;
     /// `None` for a function whose call does more than run its instructions.
     fn callee(&self, function: u32) -> Option<Callee<'_>>;
     /// What a parameter takes, `None` for one that is not simply by value.
     fn parameter(&self, function: u32, index: usize) -> Option<TypeMask>;
-    fn property(&self, function: u32, path: PathId, object: &Object) -> Option<Property>;
+    /// Whether a parameter, or the result without one, takes an object of
+    /// `class` because its type names a class. `called` is the class of `$this`.
+    fn takes(
+        &self,
+        function: u32,
+        parameter: Option<usize>,
+        class: ClassOf<'_>,
+        called: Option<ClassOf<'_>>,
+    ) -> bool;
+    fn property(&self, function: u32, path: PathId, class: ClassOf<'_>) -> Option<Property>;
 }
 
-/// A call that native code has taken in.
-struct Call {
-    /// 0 is the running function, `n` the callee of the `n`th call.
-    caller: u8,
-    ip: u16,
-    receiver: Option<u8>,
-    this: Option<u8>,
-    keeps_this: bool,
-    /// The code of the function it reached, which this keeps alive.
-    code: Code,
+/// Something that was right when the code was made. Classes are numbered: an
+/// object that was there has its own number, a class that the loop makes
+/// objects of one from `OBJECTS` up. So are functions: 0 is the running one,
+/// the others come in the order of the proofs that name them.
+enum Proof {
+    /// A call reaches a function with this code, which it keeps alive.
+    Call {
+        caller: u8,
+        ip: u16,
+        receiver: Option<u8>,
+        this: Option<u8>,
+        keeps_this: bool,
+        code: Code,
+    },
+    /// `new` makes such objects, with this constructor.
+    New {
+        caller: u8,
+        ip: u16,
+        this: Option<u8>,
+        class: u8,
+        members: Vec<(Kind, u64)>,
+        constructor: Option<Code>,
+    },
+    /// A place in the code uses a property.
+    Property {
+        function: u8,
+        path: PathId,
+        class: u8,
+        property: Property,
+    },
+    /// A declared type takes an object, as in [`Host::takes`].
+    Takes {
+        function: u8,
+        parameter: Option<u8>,
+        class: u8,
+        called: Option<u8>,
+    },
 }
 
-/// A place in the code that uses a property.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Access {
-    /// As in [`Call::caller`].
-    function: u8,
-    path: PathId,
-    object: u8,
-    property: Property,
+/// An object that a round makes and leaves for the next one. When the loop is
+/// entered the VM has made it, and nothing but these registers holds it.
+struct Carried {
+    class: u8,
+    registers: Vec<u8>,
+    members: Vec<Kind>,
+}
+
+/// An object that is alive where native code stops.
+#[derive(Clone, PartialEq)]
+struct Alive {
+    class: u8,
+    /// `Empty` for a property without a value. One with another kind than a
+    /// number, a boolean or null still has the value it was made with.
+    members: Vec<Kind>,
 }
 
 /// The kind of a cell, `None` while it is as it was when the round began.
@@ -185,13 +286,18 @@ struct Exit {
     /// The loop could go on, but the work limit is reached.
     spent: bool,
     kinds: [Slot; CELLS],
+    made: Vec<Option<Alive>>,
+    /// How many of the next ids are left.
+    ids: usize,
 }
 
 pub(super) struct Loop {
     /// Each object with where it was found; several places can hold the same.
     objects: Vec<(Source, u8)>,
-    calls: Vec<Call>,
-    accesses: Vec<Access>,
+    proofs: Vec<Proof>,
+    carried: Vec<Carried>,
+    /// Whether it has a `new`.
+    makes: bool,
     fields: Vec<(u8, u16)>,
     /// Which cells must have which kind at entry.
     reads: Vec<(u8, Kind)>,
@@ -214,6 +320,50 @@ pub struct Left {
     pub work: usize,
     pub registers: Vec<(Reg, Option<Value>)>,
     pub properties: Vec<(Source, u16, Value)>,
+    pub made: Option<Made>,
+}
+
+/// The objects that a loop has made and not lost again.
+pub struct Made {
+    pub objects: Vec<Survivor>,
+    /// The registers that hold them.
+    pub handles: Vec<(Reg, usize)>,
+    /// How many ids the loop had from [`Host::next_ids`].
+    pub taken: usize,
+    /// How many objects of the VM have gone.
+    pub gone: usize,
+    /// The ids that are free now, the last one first. They are those that the
+    /// loop had and those of the objects that have gone.
+    pub free: Vec<u32>,
+}
+
+pub struct Survivor {
+    pub class: Rc<dyn ClassHandle>,
+    pub id: u32,
+    /// The register with the object, if the VM made it.
+    pub kept: Option<Reg>,
+    /// The properties with a value of their own.
+    pub members: Vec<(u16, Option<Value>)>,
+}
+
+/// What an entry has found.
+struct Entry<'h> {
+    objects: [Option<&'h Shared<Object>>; OBJECTS],
+    classes: [Option<Rc<dyn ClassHandle>>; CLASSES],
+}
+
+/// The value of a kind with a word, or one that needs none.
+fn value_of(kind: Kind, word: u64) -> Option<Value> {
+    match kind {
+        Kind::Empty => None,
+        Kind::Null => Some(Value::Null),
+        Kind::Bool => Some(Value::Bool(word != 0)),
+        Kind::Int => Some(Value::Int(word as i64)),
+        Kind::Float => Some(Value::Float(f64::from_bits(word))),
+        Kind::Object(_) | Kind::Made(_) | Kind::Other => {
+            unreachable!("no exit has such a value")
+        }
+    }
 }
 
 fn bits(mut mask: u128) -> impl Iterator<Item = usize> {
@@ -229,15 +379,12 @@ fn bits(mut mask: u128) -> impl Iterator<Item = usize> {
 impl Loop {
     /// Checks everything that the code relies on and fills in the words that
     /// it reads.
-    fn prepare<'h>(
-        &self,
-        host: &'h dyn Host,
-        cells: &mut [u64; CELLS],
-    ) -> Option<[Option<&'h Shared<Object>>; OBJECTS]> {
+    fn prepare<'h>(&self, host: &'h dyn Host, words: &mut [u64; WORDS]) -> Option<Entry<'h>> {
         if !host.may_call(self.depth) {
             return None;
         }
         let mut objects: [Option<&Shared<Object>>; OBJECTS] = [None; OBJECTS];
+        let mut classes: [Option<Rc<dyn ClassHandle>>; CLASSES] = [const { None }; CLASSES];
         for &(source, id) in &self.objects {
             let object = host.object(source)?;
             // The same number for the same object, and only then.
@@ -245,40 +392,27 @@ impl Loop {
                 .iter()
                 .position(|other| other.is_some_and(|other| Shared::ptr_eq(other, object)));
             match objects[usize::from(id)] {
-                None if known.is_none() => objects[usize::from(id)] = Some(object),
+                None if known.is_none() => {
+                    objects[usize::from(id)] = Some(object);
+                    classes[usize::from(id)] = Some(object.class.clone());
+                }
                 Some(_) if known == Some(id.into()) => {}
                 _ => return None,
             }
         }
-        let object = |id: u8| objects[usize::from(id)].map(|object| &**object);
-        let mut functions = [host.running().0; CALLS + 1];
-        for (at, call) in self.calls.iter().enumerate() {
-            let caller = Caller {
-                function: functions[usize::from(call.caller)],
-                running: call.caller == 0,
-                this: call.this.and_then(object),
-            };
-            let receiver = call.receiver.and_then(object);
-            let reached = host.target(caller, call.ip.into(), receiver)?;
-            if reached.keeps_this != call.keeps_this
-                || host.callee(reached.function)?.body.instructions.as_ptr() != call.code.as_ptr()
-            {
-                return None;
-            }
-            functions[at + 1] = reached.function;
+        for (at, carried) in self.carried.iter().enumerate() {
+            self.adopt(host, words, (at, carried), &mut classes)?;
         }
-        for access in &self.accesses {
-            let function = functions[usize::from(access.function)];
-            if host.property(function, access.path, object(access.object)?)? != access.property {
-                return None;
-            }
+        if self.makes && !host.next_ids(&mut words[CELLS..][..MADE - self.carried.len()]) {
+            return None;
         }
+        self.prove(host, &mut classes)?;
         let with =
             |cell: usize, read: &mut dyn FnMut(Option<&Value>)| match cell.checked_sub(REGISTERS) {
                 None => read(host.register(Reg(cell as u16))),
                 Some(field) => {
                     let (id, slot) = self.fields[field];
-                    if let Some(object) = object(id) {
+                    if let Some(object) = objects[usize::from(id)] {
                         object.with_properties(|properties| {
                             read(
                                 properties
@@ -293,7 +427,7 @@ impl Loop {
             let mut fits = false;
             with(cell.into(), &mut |value| {
                 fits = Kind::of(value) == kind;
-                cells[usize::from(cell)] = Kind::word(value);
+                words[usize::from(cell)] = Kind::word(value);
             });
             if !fits {
                 return None;
@@ -309,6 +443,10 @@ impl Loop {
                 .count()
         };
         for cell in bits(self.writes) {
+            let carried = |carried: &Carried| carried.registers.contains(&(cell as u8));
+            if self.carried.iter().any(carried) {
+                continue;
+            }
             let mut fits = false;
             with(cell, &mut |value| {
                 fits = match cell < REGISTERS {
@@ -321,7 +459,144 @@ impl Loop {
                 return None;
             }
         }
-        Some(objects)
+        Some(Entry { objects, classes })
+    }
+
+    /// Takes over an object that the VM made as one that the loop has made.
+    fn adopt(
+        &self,
+        host: &dyn Host,
+        words: &mut [u64; WORDS],
+        (at, carried): (usize, &Carried),
+        classes: &mut [Option<Rc<dyn ClassHandle>>; CLASSES],
+    ) -> Option<()> {
+        let object = host.object(Source::Register(Reg((*carried.registers.first()?).into())))?;
+        let held = carried.registers.iter().all(|&register| {
+            let value = host.register(Reg(register.into()));
+            matches!(value, Some(Value::Object(other)) if Shared::ptr_eq(other, object))
+        });
+        let known = &mut classes[usize::from(carried.class)];
+        if !held
+            || Shared::strong_count(object) != carried.registers.len()
+            || !object.is_only_properties()
+            || !host.is_plain(&object.class)
+            || !Rc::ptr_eq(
+                known.get_or_insert_with(|| object.class.clone()),
+                &object.class,
+            )
+        {
+            return None;
+        }
+        // The number says which one it is, for as long as it lives.
+        let first = id_word(at);
+        words[first] = (at as u64 + 1) << 32 | u64::from(object.id);
+        let words = &mut words[first + 1..][..carried.members.len()];
+        object.with_properties(|properties| {
+            for (slot, (&kind, word)) in carried.members.iter().zip(words).enumerate() {
+                let value = properties.slot_entry_fast(slot)?.as_ref();
+                let silent = match value {
+                    // Its class or something else has it too.
+                    Some(Value::Array(array)) => Shared::strong_count(array) > 1,
+                    value => goes_silently(value, |_| usize::MAX),
+                };
+                if Kind::of(value) != kind || !silent {
+                    return None;
+                }
+                *word = Kind::word(value);
+            }
+            Some(())
+        })?
+    }
+
+    fn prove(
+        &self,
+        host: &dyn Host,
+        classes: &mut [Option<Rc<dyn ClassHandle>>; CLASSES],
+    ) -> Option<()> {
+        let mut functions = [host.running().0; CALLS + 1];
+        let mut known = 0;
+        let same_code = |function: u32, code: &Code| {
+            Some(host.callee(function)?.body.instructions.as_ptr() == code.as_ptr())
+        };
+        for proof in &self.proofs {
+            let class = |id: Option<u8>| id.and_then(|id| classes[usize::from(id)].as_ref());
+            match *proof {
+                Proof::Call {
+                    caller,
+                    ip,
+                    receiver,
+                    this,
+                    keeps_this,
+                    ref code,
+                } => {
+                    let from = Caller {
+                        function: functions[usize::from(caller)],
+                        running: caller == 0,
+                        this: class(this),
+                    };
+                    let reached = host.target(from, ip.into(), class(receiver))?;
+                    if reached.keeps_this != keeps_this || !same_code(reached.function, code)? {
+                        return None;
+                    }
+                    known += 1;
+                    functions[known] = reached.function;
+                }
+                Proof::New {
+                    caller,
+                    ip,
+                    this,
+                    class: id,
+                    ref members,
+                    ref constructor,
+                } => {
+                    let from = Caller {
+                        function: functions[usize::from(caller)],
+                        running: caller == 0,
+                        this: class(this),
+                    };
+                    let new = host.made_by(from, ip.into())?;
+                    if !members_of(new.properties)?.eq(members.iter().copied()) {
+                        return None;
+                    }
+                    match (new.constructor, constructor) {
+                        (Some(function), Some(code)) if same_code(function, code)? => {
+                            known += 1;
+                            functions[known] = function;
+                        }
+                        (None, None) => {}
+                        _ => return None,
+                    }
+                    let known = &mut classes[usize::from(id)];
+                    if !Rc::ptr_eq(known.get_or_insert_with(|| new.class.clone()), &new.class) {
+                        return None;
+                    }
+                }
+                Proof::Property {
+                    function,
+                    path,
+                    class: id,
+                    property,
+                } => {
+                    let function = functions[usize::from(function)];
+                    if host.property(function, path, class(Some(id))?)? != property {
+                        return None;
+                    }
+                }
+                Proof::Takes {
+                    function,
+                    parameter,
+                    class: id,
+                    called,
+                } => {
+                    let function = functions[usize::from(function)];
+                    let parameter = parameter.map(usize::from);
+                    if !host.takes(function, parameter, class(Some(id))?, class(called)) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(())
     }
 
     /// Runs the loop until it stops. `None`, with nothing changed, if the
@@ -333,8 +608,8 @@ impl Loop {
         ip: usize,
         budget: usize,
     ) -> Option<Left> {
-        let mut cells = [0; CELLS];
-        let objects = self.prepare(host, &mut cells)?;
+        let mut words = [0; WORDS];
+        let entry = self.prepare(host, &mut words)?;
         if budget as u64 <= self.round {
             // The next slice begins here, with enough for whole rounds.
             return Some(Left {
@@ -343,7 +618,7 @@ impl Loop {
                 ..Left::default()
             });
         }
-        let result = native.invoke(&mut cells, budget as u64);
+        let result = native.invoke(&mut words, budget as u64);
         let exit = &self.exits[result as usize & 0xffff];
         let later = result & (1 << 16) != 0;
         let mut left = Left {
@@ -354,21 +629,24 @@ impl Loop {
             },
             ..Left::default()
         };
+        let (mut made, numbers) = match self.makes {
+            true => self.survivors(exit, &words, &entry)?,
+            false => (None, [0; MADE]),
+        };
         for cell in bits(self.writes) {
             let kind = match exit.kinds[cell] {
                 None if later => self.later[cell],
                 kind => kind,
             };
             let Some(kind) = kind else { continue };
-            let word = cells[cell];
             let value = match kind {
-                Kind::Empty => None,
-                Kind::Null => Some(Value::Null),
-                Kind::Bool => Some(Value::Bool(word != 0)),
-                Kind::Int => Some(Value::Int(word as i64)),
-                Kind::Float => Some(Value::Float(f64::from_bits(word))),
-                Kind::Object(id) => Some(Value::Object(objects[usize::from(id)]?.clone())),
-                Kind::Other => unreachable!("no exit has such a cell"),
+                Kind::Object(id) => Some(Value::Object(entry.objects[usize::from(id)]?.clone())),
+                Kind::Made(id) => {
+                    let handle = (Reg(cell as u16), numbers[usize::from(id)]);
+                    made.as_mut()?.handles.push(handle);
+                    continue;
+                }
+                kind => value_of(kind, words[cell]),
             };
             match cell.checked_sub(REGISTERS) {
                 None => left.registers.push((Reg(cell as u16), value)),
@@ -379,6 +657,68 @@ impl Loop {
                 }
             }
         }
+        left.made = made;
         Some(left)
     }
+
+    /// The objects that are alive at `exit`, and where each number is among
+    /// them.
+    fn survivors(
+        &self,
+        exit: &Exit,
+        words: &[u64; WORDS],
+        entry: &Entry<'_>,
+    ) -> Option<(Option<Made>, [usize; MADE])> {
+        let mut numbers = [0; MADE];
+        let mut objects = Vec::new();
+        let mut gone = self.carried.len();
+        for (number, alive) in exit.made.iter().enumerate() {
+            let Some(alive) = alive else { continue };
+            numbers[number] = objects.len();
+            let words = &words[id_word(number)..][..1 + MEMBERS];
+            let kept = match (words[0] >> 32) as usize {
+                0 => None,
+                carried => {
+                    gone -= 1;
+                    let register = *self.carried[carried - 1].registers.first()?;
+                    Some(Reg(register.into()))
+                }
+            };
+            let members = alive.members.iter().zip(&words[1..]).enumerate();
+            objects.push(Survivor {
+                class: entry.classes[usize::from(alive.class)].clone()?,
+                id: words[0] as u32,
+                kept,
+                members: members
+                    .filter(|(_, (kind, _))| **kind != Kind::Other)
+                    .map(|(slot, (&kind, &word))| (slot as u16, value_of(kind, word)))
+                    .collect(),
+            });
+        }
+        let made = Made {
+            objects,
+            handles: Vec::new(),
+            taken: MADE - self.carried.len(),
+            gone,
+            free: words[CELLS..][..exit.ids]
+                .iter()
+                .map(|id| *id as u32)
+                .collect(),
+        };
+        Some((Some(made), numbers))
+    }
+}
+
+/// The kinds and words of the properties that a new object has. `None` for
+/// one that has too many, or some that its class does not declare.
+fn members_of(properties: &Properties) -> Option<impl Iterator<Item = (Kind, u64)>> {
+    let count = properties.layout().map_or(0, |layout| layout.len());
+    let plain = |slot| properties.slot_entry_fast(slot).is_some();
+    if count > MEMBERS || properties.others().is_some() || !(0..count).all(plain) {
+        return None;
+    }
+    Some((0..count).map(|slot| {
+        let value = properties.slot_entry_fast(slot).and_then(Option::as_ref);
+        (Kind::of(value), Kind::word(value))
+    }))
 }
