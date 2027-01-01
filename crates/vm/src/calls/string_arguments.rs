@@ -33,7 +33,7 @@ impl Vm {
                 .and_then(|parameter| parameters.ty(parameter))
                 .zip(operand.as_slice()[0].as_ref())
                 .is_some_and(|(ty, value)| {
-                    self.needs_string_coercion(value, ty, checking)
+                    self.needs_string_passed(value, ty, checking)
                         || self.needs_callable_class(value, ty)
                 })
         })
@@ -91,7 +91,7 @@ impl Vm {
                 continue;
             };
             let ty = parameters.ty(parameter);
-            let text = ty.is_some_and(|ty| self.needs_string_coercion(&value, ty, checking));
+            let text = ty.is_some_and(|ty| self.needs_string_passed(&value, ty, checking));
             let class = ty.is_some_and(|ty| self.needs_callable_class(&value, ty));
             let mut value = value;
             if text || class {
