@@ -42,7 +42,8 @@ const ARRAY_VALUES: FunctionEntry = FunctionEntry::lean(
     "array_values",
     &[Param::new("array", ParamType::Array)],
     array_values,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_values(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Array(
@@ -118,7 +119,8 @@ const ARRAY_KEY_FIRST: FunctionEntry = FunctionEntry::lean(
     "array_key_first",
     &[Param::new("array", ParamType::Array)],
     array_key_first,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_key_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let first = required_array(arguments, 0).first();
@@ -130,7 +132,8 @@ const ARRAY_KEY_LAST: FunctionEntry = FunctionEntry::lean(
     "array_key_last",
     &[Param::new("array", ParamType::Array)],
     array_key_last,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_key_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let last = required_array(arguments, 0).last();
@@ -146,7 +149,8 @@ const ARRAY_FIRST: FunctionEntry = FunctionEntry::lean(
     "array_first",
     &[Param::new("array", ParamType::Array)],
     array_first,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_first(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     match required_array(arguments, 0).first() {
@@ -160,7 +164,8 @@ const ARRAY_LAST: FunctionEntry = FunctionEntry::lean(
     "array_last",
     &[Param::new("array", ParamType::Array)],
     array_last,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_last(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     match required_array(arguments, 0).last() {
@@ -180,7 +185,8 @@ const ARRAY_IS_LIST: FunctionEntry = FunctionEntry::lean(
     "array_is_list",
     &[Param::new("array", ParamType::Array)],
     array_is_list,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_is_list(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     Ok(Value::Bool(crate::frameless::array_is_list(
@@ -205,7 +211,8 @@ const ARRAY_KEY_EXISTS: FunctionEntry = FunctionEntry::sync(
         Param::new("array", ParamType::Array),
     ],
     array_key_exists,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 /// `key_exists()`, another name for `array_key_exists()`.
 const KEY_EXISTS: FunctionEntry = FunctionEntry::sync(
@@ -215,7 +222,8 @@ const KEY_EXISTS: FunctionEntry = FunctionEntry::sync(
         Param::new("array", ParamType::Array),
     ],
     array_key_exists,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_key_exists(context: &mut dyn Context, arguments: &[Value]) -> NativeResult {
     let array = required_array(arguments, 1);

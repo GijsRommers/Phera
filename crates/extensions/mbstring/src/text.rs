@@ -13,8 +13,8 @@ use std::borrow::Cow;
 
 use phera_extension_api::value::TextKind;
 use phera_extension_api::{
-    FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray, PhpString,
-    Registry, RequestState, StrRef, Value, args,
+    DependsOn, FunctionEntry, NativeEnv, NativeError, NativeResult, Param, ParamType, PhpArray,
+    PhpString, Registry, RequestState, StrRef, Value, args,
 };
 
 use crate::codec::{BAD, Substitute, boundaries, decode, encode};
@@ -24,12 +24,12 @@ use crate::{ENCODING, STRING, unicode};
 
 pub fn register(registry: &mut Registry) {
     registry.string_window_function(
-        FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen),
+        FunctionEntry::lean("mb_strlen", MB_STRLEN, mb_strlen).depends_on(DependsOn::Worker),
         mb_strlen,
         borrowed_strlen,
     );
     registry.string_window_function(
-        FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr),
+        FunctionEntry::lean("mb_substr", MB_SUBSTR, mb_substr).depends_on(DependsOn::Worker),
         mb_substr,
         borrowed_substr,
     );

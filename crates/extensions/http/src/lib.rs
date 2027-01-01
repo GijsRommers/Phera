@@ -16,8 +16,8 @@ mod syslog;
 mod uploads;
 
 use phera_extension_api::{
-    ConstantValue, Context, Extension, FunctionEntry, NativeEnv, NativeResult, Param, ParamType,
-    PhpArray, Registry, RequestCallback, Value, args,
+    ConstantValue, Context, DependsOn, Extension, FunctionEntry, NativeEnv, NativeResult, Param,
+    ParamType, PhpArray, Registry, RequestCallback, Value, args,
 };
 
 pub use head::ResponseHead;
@@ -94,13 +94,16 @@ impl Extension for Http {
                 context.register_request_callback(RequestCallback::Headers, arguments)
             },
         ));
-        registry.function(FunctionEntry::asynchronous(
-            "register_shutdown_function",
-            SHUTDOWN_PARAMS,
-            |context, arguments| {
-                context.register_request_callback(RequestCallback::Shutdown, arguments)
-            },
-        ));
+        registry.function(
+            FunctionEntry::asynchronous(
+                "register_shutdown_function",
+                SHUTDOWN_PARAMS,
+                |context, arguments| {
+                    context.register_request_callback(RequestCallback::Shutdown, arguments)
+                },
+            )
+            .depends_on(DependsOn::Arguments),
+        );
         registry.function(FunctionEntry::lean("header", HEADER_PARAMS, header));
         registry.function(FunctionEntry::lean(
             "header_remove",

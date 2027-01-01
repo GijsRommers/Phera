@@ -761,6 +761,8 @@ impl Runtime {
             vm.track_prefix(
                 std::mem::take(self.new_web_vm(worker).state_mut()),
                 script.to_owned(),
+                http::is_request_key,
+                worker.prefix.copy_at(script),
             );
         }
         vm.set_local_loader(code);
@@ -813,6 +815,9 @@ impl Runtime {
             Ok(unit) => {
                 vm.run(unit).await;
                 if !vm.snapshot_called()
+                    && !vm
+                        .prefix_lost()
+                        .is_some_and(|place| worker.prefix.try_again(script, place, worker))
                     && let Some(prefix) = vm.take_prefix()
                 {
                     worker

@@ -7,7 +7,7 @@
 //! (`file_exists`) is asked again before every fork.
 use crate::{WebWorker, cache::FileStamp, worker_code_cache::WorkerCodeCache};
 use phera_bytecode::CompiledUnit;
-use phera_vm::{IncludeCachePolicy, Snapshot, Vm};
+use phera_vm::{IncludeCachePolicy, PrefixPlace, Snapshot, Vm};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -23,6 +23,8 @@ pub(crate) struct WorkerPrefix(RefCell<Option<Entry>>);
 struct Entry {
     script: PathBuf,
     tried: Option<u32>,
+    /// Where the second try takes the copy, see [`Vm::prefix_lost`].
+    copy_at: Option<PrefixPlace>,
     ready: Option<Ready>,
 }
 
@@ -54,6 +56,7 @@ impl WorkerPrefix {
             *slot = Some(Entry {
                 script: script.to_owned(),
                 tried: None,
+                copy_at: None,
                 ready: None,
             });
         }
@@ -70,6 +73,7 @@ impl WorkerPrefix {
         // else ended the checkpoint.
         entry.ready = None;
         entry.tried = None;
+        entry.copy_at = None;
         worker.server_storage.borrow_mut().clear();
         None
     }
@@ -83,6 +87,27 @@ impl WorkerPrefix {
             return false;
         };
         entry.tried.replace(metadata.id) != Some(metadata.id)
+    }
+
+    pub(crate) fn copy_at(&self, script: &Path) -> Option<PrefixPlace> {
+        let slot = self.0.borrow();
+        slot.as_ref().filter(|e| e.script == script)?.copy_at
+    }
+
+    /// Lets the next request observe the script once more, to take the copy
+    /// at `lost`. False when that was tried already.
+    pub(crate) fn try_again(&self, script: &Path, lost: PrefixPlace, worker: &WebWorker) -> bool {
+        let mut slot = self.0.borrow_mut();
+        let Some(entry) = slot
+            .as_mut()
+            .filter(|e| e.script == script && e.copy_at.is_none())
+        else {
+            return false;
+        };
+        entry.copy_at = Some(lost);
+        entry.tried = None;
+        worker.server_storage.borrow_mut().clear();
+        true
     }
 
     pub(crate) fn publish(

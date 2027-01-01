@@ -2,7 +2,7 @@
 //! converts before the call. `$matches` and `$count` are by reference.
 
 use crate::{callbacks, errors, grep, matching, quote, replace, split};
-use phera_extension_api::{FunctionEntry, Param, ParamType, Registry};
+use phera_extension_api::{DependsOn, FunctionEntry, Param, ParamType, Registry};
 
 pub(crate) fn register(registry: &mut Registry) {
     const MATCH: &[Param] = &[
@@ -58,13 +58,15 @@ pub(crate) fn register(registry: &mut Registry) {
         Param::new("flags", ParamType::Int).optional(),
     ];
     registry.string_output_function(
-        FunctionEntry::lean("preg_match", MATCH, matching::single),
+        FunctionEntry::lean("preg_match", MATCH, matching::single).depends_on(DependsOn::Success),
         matching::single,
         matching::borrowed_single,
     );
     registry.register_lean_selector("preg_replace", replace::select_replace);
     registry.register_lean_selector("preg_filter", replace::select_filter);
-    registry.function(FunctionEntry::lean("preg_match_all", MATCH, matching::all));
+    registry.function(
+        FunctionEntry::lean("preg_match_all", MATCH, matching::all).depends_on(DependsOn::Success),
+    );
     registry.function(FunctionEntry::asynchronous(
         "preg_replace",
         REPLACE,
@@ -89,7 +91,9 @@ pub(crate) fn register(registry: &mut Registry) {
         callbacks::replace_array_loop,
     );
     registry.function(FunctionEntry::lean("preg_split", SPLIT, split::split));
-    registry.function(FunctionEntry::lean("preg_quote", QUOTE, quote::quote));
+    registry.function(
+        FunctionEntry::lean("preg_quote", QUOTE, quote::quote).depends_on(DependsOn::Arguments),
+    );
     registry.function(FunctionEntry::asynchronous("preg_grep", GREP, grep::grep));
     registry.function(FunctionEntry::lean("preg_last_error", &[], errors::last));
     registry.function(FunctionEntry::lean(

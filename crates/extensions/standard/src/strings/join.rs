@@ -2,8 +2,8 @@
 
 use phera_extension_api::Flag;
 use phera_extension_api::{
-    Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType, PhpArray,
-    Registry, Value, args,
+    Context, DependsOn, FunctionEntry, LocalFuture, NativeError, NativeResult, Param, ParamType,
+    PhpArray, Registry, Value, args,
     value::{StringBuilder, to_php_string},
 };
 
@@ -52,7 +52,8 @@ pub(super) const IMPLODE: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("array", ParamType::Array).nullable().optional(),
     ],
     implode,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn implode(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(join_values(context, arguments, "implode"))
@@ -66,7 +67,8 @@ pub(super) const JOIN: FunctionEntry = FunctionEntry::asynchronous(
         Param::new("array", ParamType::Array).nullable().optional(),
     ],
     join,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn join(context: &mut dyn Context, arguments: Vec<Value>) -> LocalFuture<'_, NativeResult> {
     Box::pin(join_values(context, arguments, "join"))

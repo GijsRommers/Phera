@@ -432,10 +432,12 @@ pub struct FunctionEntry {
 /// $start = microtime(true);                     // Unknown: never kept
 /// ```
 ///
-/// A declaration also promises that the function has no effect outside its
-/// result: no output, no write, no change of an extension's state. A
-/// diagnostic is allowed, because it ends the kept part by itself. So is PHP
-/// code that the function calls: its instructions are judged one by one.
+/// A declaration also promises that the function has no effect but on its
+/// result, its by-reference arguments, its object and what the VM keeps for
+/// the script, such as its handlers: no output, no write, no change of an
+/// extension's state. A diagnostic is allowed, because it ends the kept part
+/// by itself. So is a callback: PHP code is judged one instruction at a time,
+/// and a built-in one by its own declaration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DependsOn {
     /// The request, the clock, a random number, a file, or nobody looked.
@@ -444,9 +446,15 @@ pub enum DependsOn {
     /// Its arguments. It does not use [`crate::RequestState`], which debug
     /// builds check while they look for a checkpoint.
     Arguments,
-    /// Its arguments and what the worker checks before it uses a checkpoint:
-    /// the working directory.
+    /// Its arguments and what is the same for the whole worker until a call
+    /// that ends the kept part changes it: the working directory, which is
+    /// also checked before a checkpoint is used, and extension settings such
+    /// as `mb_internal_encoding()`.
     Worker,
+    /// As [`DependsOn::Worker`] while it succeeds. A failure is null or false
+    /// and also changes the extension's state (`preg_last_error()`), so it
+    /// ends the kept part.
+    Success,
 }
 
 /// The number of a registered native function: its index in the registry's

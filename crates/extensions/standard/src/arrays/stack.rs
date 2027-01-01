@@ -3,7 +3,8 @@
 
 use phera_extension_api::value::{Shared, to_array};
 use phera_extension_api::{
-    FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value, args,
+    DependsOn, FunctionEntry, InPlace, NativeEnv, NativeResult, Param, ParamType, PhpArray, Value,
+    args,
 };
 
 use super::{IntegerKeys, append_entry, change_array_argument};
@@ -37,7 +38,8 @@ const ARRAY_PUSH: FunctionEntry = FunctionEntry::lean(
         Param::new("values", ParamType::Mixed).variadic(),
     ],
     array_push,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_push(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     change_array_argument(arguments, |array| {
@@ -71,7 +73,8 @@ const ARRAY_POP: FunctionEntry = FunctionEntry::lean(
     "array_pop",
     &[Param::new("array", ParamType::Array).by_ref()],
     array_pop,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_pop(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let last = change_array_argument(arguments, |array| Ok(pop(array)))?;
@@ -96,7 +99,8 @@ const ARRAY_SHIFT: FunctionEntry = FunctionEntry::lean(
     "array_shift",
     &[Param::new("array", ParamType::Array).by_ref()],
     array_shift,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_shift(_: &mut dyn NativeEnv, arguments: &[Value]) -> NativeResult {
     let first = change_array_argument(arguments, |array| Ok(shift(array)))?;
@@ -122,7 +126,8 @@ const ARRAY_UNSHIFT: FunctionEntry = FunctionEntry::lean(
         Param::new("values", ParamType::Mixed).variadic(),
     ],
     array_unshift,
-);
+)
+.depends_on(DependsOn::Arguments);
 
 fn array_unshift(_: &mut dyn NativeEnv, arguments: &[impl args::Slot]) -> NativeResult {
     change_array_argument(arguments, |array| {

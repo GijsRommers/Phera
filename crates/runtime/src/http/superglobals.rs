@@ -87,6 +87,42 @@ impl Text {
     }
 }
 
+/// Whether a request can fill this key of `$_SERVER`. Every other key holds
+/// the worker's environment, the same in each request, so a script may read
+/// it before the automatic checkpoint. The families are wider than what
+/// [`fill_server`] writes today.
+///
+/// ```php
+/// $_SERVER['REQUEST_URI'];   // a request's
+/// $_SERVER['HTTP_COOKIE'];   // a request's, also when it sends no cookie
+/// $_SERVER['APP_ENV'];       // the worker's
+/// ```
+pub(crate) fn is_request_key(key: &[u8]) -> bool {
+    const FAMILIES: [&[u8]; 9] = [
+        b"HTTP",
+        b"REQUEST_",
+        b"SERVER_",
+        b"REMOTE_",
+        b"SCRIPT_",
+        b"CONTENT_",
+        b"PHP_",
+        b"AUTH_",
+        b"REDIRECT_",
+    ];
+    const NAMES: [&[u8]; 7] = [
+        b"QUERY_STRING",
+        b"DOCUMENT_ROOT",
+        b"DOCUMENT_URI",
+        b"GATEWAY_INTERFACE",
+        b"PATH_INFO",
+        b"PATH_TRANSLATED",
+        b"ORIG_PATH_INFO",
+    ];
+    FAMILIES.iter().any(|family| key.starts_with(family))
+        || NAMES.contains(&key)
+        || matches!(key, b"argv" | b"argc")
+}
+
 /// Per-thread cache of `$_SERVER` entries that are constant for a
 /// `(script, document_root)` pair. Building the path strings and script name
 /// once avoids re-allocating them on every request; cloning the cached
@@ -602,6 +638,32 @@ mod tests {
             Path::new("/"),
             &env,
         )
+    }
+
+    /// A key that the server starts to write has to be known as a request's.
+    #[test]
+    fn every_key_the_server_writes_is_a_request_key() {
+        let mut req = request();
+        req.https = true;
+        req.headers
+            .push(("Content-Type".into(), b"text/plain".to_vec()));
+        req.headers.push(("Content-Length".into(), b"0".to_vec()));
+        req.headers.push(("Proxy".into(), b"x".to_vec()));
+        let mut server = PhpArray::new();
+        let names: Vec<_> = req
+            .headers
+            .iter()
+            .map(|(n, _)| HeaderName::new(n))
+            .collect();
+        let joined = join_repeated_headers(&req);
+        let (script, root) = (Path::new("/index.php"), Path::new("/"));
+        fill_server(&mut server, &req, names.iter().zip(&joined), script, root);
+        assert!(server.len() > 20);
+        for (key, _) in server.iter() {
+            let name = key.to_name_value();
+            assert!(is_request_key(name.as_str_bytes().unwrap()), "{name:?}");
+        }
+        assert!(!is_request_key(b"APP_ENV") && !is_request_key(b"PATH"));
     }
 
     #[test]

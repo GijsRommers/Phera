@@ -40,6 +40,7 @@ use crate::Vm;
 pub use boot::{BootOutcome, Snapshot};
 pub(crate) use boot::{CodeRecycle, RecycledTables};
 pub(crate) use copy::SnapshotRefusal;
+pub use prefix::PrefixPlace;
 
 /// What `Phera\snapshot()` does in this VM.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

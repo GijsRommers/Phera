@@ -8,7 +8,7 @@ use phera_extension_api::reflection::{
     ClassInfo, ConstructionArguments, ReflectedClassKind, ReflectorKind,
 };
 use phera_extension_api::{
-    ArrayKey, ClassEntry, ConstantValue, Context, LocalFuture, MethodEntry, NativeError,
+    ArrayKey, ClassEntry, ConstantValue, Context, DependsOn, LocalFuture, MethodEntry, NativeError,
     NativeResult, Object, Param, ParamType, PhpArray, PropertyEntry, PropertyType, Registry, Value,
     Visibility, args,
 };
@@ -91,23 +91,28 @@ const IDENTITY_METHODS: &[MethodEntry] = const {
             *object.native.try_borrow_mut().ok()? = Some(Box::new(info));
             object.update(|properties| properties.set_slot(0, name));
             Some(Value::Null)
-        }),
+        })
+        .depends_on(DependsOn::Arguments),
         MethodEntry::public("getName", &[], |_, o, _| {
             data(o, |r| crate::frameless::class_name(r).clone())
         })
-        .with_direct(|o, a| direct(o, a, |r| crate::frameless::class_name(r).clone())),
+        .with_direct(|o, a| direct(o, a, |r| crate::frameless::class_name(r).clone()))
+        .depends_on(DependsOn::Arguments),
         MethodEntry::public("getShortName", &[], |_, o, _| {
             data(o, |r| Value::from(split(&r.name).1))
         })
-        .with_direct(|o, a| direct(o, a, |r| Value::from(split(&r.name).1))),
+        .with_direct(|o, a| direct(o, a, |r| Value::from(split(&r.name).1)))
+        .depends_on(DependsOn::Arguments),
         MethodEntry::public("getNamespaceName", &[], |_, o, _| {
             data(o, |r| Value::from(split(&r.name).0))
         })
-        .with_direct(|o, a| direct(o, a, |r| Value::from(split(&r.name).0))),
+        .with_direct(|o, a| direct(o, a, |r| Value::from(split(&r.name).0)))
+        .depends_on(DependsOn::Arguments),
         MethodEntry::public("inNamespace", &[], |_, o, _| {
             data(o, |r| Value::Bool(!split(&r.name).0.is_empty()))
         })
-        .with_direct(|o, a| direct(o, a, |r| Value::Bool(!split(&r.name).0.is_empty()))),
+        .with_direct(|o, a| direct(o, a, |r| Value::Bool(!split(&r.name).0.is_empty())))
+        .depends_on(DependsOn::Arguments),
         MethodEntry::public("isInternal", &[], |_, o, _| {
             data(o, |r| Value::Bool(r.source.is_none()))
         })

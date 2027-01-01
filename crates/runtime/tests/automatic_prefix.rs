@@ -881,7 +881,11 @@ async fn spl_iterator_and_caught_exception_keep_an_earlier_checkpoint() {
         let root = dir.path();
         for n in 1..=4 {
             assert_eq!(answer(&worker, root, n).await, format!("v{n}"));
-            assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+            // The first request ends in the middle of `$q[0]`, and the
+            // second one takes the copy before it.
+            if n > 1 {
+                assert_eq!(checkpoint(&worker, root).included_files().len(), 8);
+            }
         }
     }
 }
