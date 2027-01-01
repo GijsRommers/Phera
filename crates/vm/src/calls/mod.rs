@@ -113,6 +113,7 @@ pub(crate) mod sync_native;
 mod sync_native_method;
 #[cfg(test)]
 mod tests;
+pub(crate) mod text_conversions;
 mod user_callback;
 mod variadic_calls;
 pub(crate) mod window_context;

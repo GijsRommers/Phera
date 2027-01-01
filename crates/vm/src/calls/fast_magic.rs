@@ -47,7 +47,7 @@ use phera_value::{ArrayKey, Object, Value};
 
 use crate::calls::execution_loop::{Machine, Position, Step};
 use crate::calls::frame::Frame;
-use crate::calls::frame_extras::IssetEntry;
+use crate::calls::frame_extras::{IssetEntry, Joined};
 use crate::calls::prepared_call::CallKind;
 use crate::classes::class::ClassOrigin;
 use crate::classes::offsets::plain_engine_method;
@@ -1195,7 +1195,7 @@ impl Machine<'_> {
     /// its side-table entry holds, if `kind` needs one. Without a
     /// `destination` the frame's result is thrown away.
     #[inline(always)]
-    fn enter_magic_frame(
+    pub(super) fn enter_magic_frame(
         &mut self,
         function: FunctionIndex,
         first: usize,
@@ -1220,6 +1220,7 @@ impl Machine<'_> {
                 extras.offset = offset;
             }
             MagicFrame::Clone => self.stack.current_extras_mut().returns_this = true,
+            MagicFrame::Text(joined) => self.stack.current_extras_mut().joined = Some(joined),
         }
         if self.spend_work() {
             return Step::Yield;
@@ -1240,4 +1241,6 @@ pub(super) enum MagicFrame {
     OffsetExists(IssetEntry, Option<Value>),
     /// `__clone`, whose result is the copy.
     Clone,
+    /// `__toString`, and the text its result is joined with.
+    Text(Joined),
 }
