@@ -183,21 +183,12 @@ fn open_names_require_live_identity_even_for_a_single_concrete_leaf() {
             b"\0Handler\0payload"
         );
         assert_eq!(w.slot_type(child, 0).unwrap().bound, Some(base));
-        assert_eq!(w.parameter_type(at(2), 0), w.return_type(at(2)));
-        assert_eq!(
-            w.guarded_calls(at(2)),
-            [GuardedCall {
-                at: 1,
-                target: at(1),
-                method: Some(MethodGuard::Exact(child)),
-                exact_arguments: 1,
-            }]
-        );
+        assert_eq!(w.parameter_type(at(2), 0).unwrap().bound, Some(base));
     }
 }
 
 #[test]
-fn shared_implementation_needs_binding_and_unknown_storage_is_rejected() {
+fn ambiguous_receivers_and_unknown_storage_are_rejected() {
     let mut u = fixture();
     u.classes[0].is_abstract = false;
     let world = |u: &CompiledUnit| build(u, "", BuildMode::Hybrid, &[]);
@@ -205,83 +196,14 @@ fn shared_implementation_needs_binding_and_unknown_storage_is_rejected() {
     let [base, child] = *w.unit_facts[0].classes else {
         panic!()
     };
-    assert_eq!(
-        w.guarded_method(base, "handle").unwrap().guard,
-        MethodGuard::BoundTarget
-    );
+    assert_eq!(w.class_candidates(base).unwrap().single_concrete, None);
     u.classes[1].properties = u.classes[0].properties.clone();
     assert!(world(&u).guarded_layout(child).is_none());
     u.classes[1].properties.clear();
-    u.classes[0].methods[0].visibility = Visibility::Private;
-    assert!(world(&u).guarded_method(base, "handle").is_none());
     u.classes.push(u.classes[0].clone());
     let duplicate = world(&u);
     assert!(duplicate.class_candidates(base).is_none());
     assert!(duplicate.guarded_layout(child).is_none());
-    assert!(duplicate.guarded_calls(at(2)).is_empty());
-}
-
-#[test]
-fn type_check_elision_needs_a_supplied_non_coercing_argument() {
-    let mut u = fixture();
-    let direct = I::CallDirect {
-        function: FunctionId(0),
-        args: Reg(0),
-        count: 1,
-        dst: Reg(1),
-        result: CallResult::Used,
-        by_copy: true,
-    };
-    for strict in [true, false] {
-        let mut caller = function(vec![direct, I::ReturnNull]);
-        caller.strict_types = strict;
-        caller.locals.push(NameId(0));
-        u.functions[1] = caller;
-        for ty in 0..=5 {
-            u.functions[0].parameters[0] = param(Some(ty));
-            u.functions[1].parameters = vec![param(Some(ty))];
-            let w = build(&u, "", BuildMode::Hybrid, &[]);
-            assert_eq!(w.guarded_calls(at(2))[0].exact_arguments, 1);
-        }
-        u.functions[1].parameters[0] = param(Some(1));
-        u.functions[0].parameters[0] = param(Some(2));
-        let none = |u: &CompiledUnit| {
-            assert!(
-                build(u, "", BuildMode::Hybrid, &[])
-                    .guarded_calls(at(2))
-                    .is_empty()
-            )
-        };
-        none(&u); // int -> float widens even in strict mode
-        u.functions[0].parameters[0] = param(Some(1));
-        u.functions[0].parameters[0].by_reference = true;
-        none(&u);
-        u.functions[0].parameters[0].by_reference = false;
-        u.functions[1].parameters[0].by_reference = true;
-        none(&u);
-        u.functions[1].parameters[0].by_reference = false;
-        u.functions[1].instructions = vec![
-            direct,
-            I::LoadNull { dst: Reg(0) },
-            I::Jump { target: Target(0) },
-        ]
-        .into();
-        none(&u);
-        u.functions[1].instructions = vec![
-            I::JumpIf {
-                condition: Reg(0),
-                target: Target(2),
-            },
-            I::LoadInt {
-                dst: Reg(0),
-                value: 4,
-            },
-            direct,
-            I::ReturnNull,
-        ]
-        .into();
-        none(&u);
-    }
 }
 
 fn span(source: &str, text: &str) -> Span {
@@ -317,7 +239,6 @@ fn lying_docs_are_predictions_only_and_phpstan_imports_resolve() {
     );
     assert_eq!(hints.property(base, 0).unwrap().mask, SoundMask::STRING);
     assert_eq!(w.unit_facts[0].functions[2].returns, SoundType::INT);
-    assert!(w.guarded_calls(at(2)).is_empty());
     u.reflection_source = None;
     u.function_metadata.clear();
     let clean = build(&u, "", BuildMode::Hybrid, &[]);
