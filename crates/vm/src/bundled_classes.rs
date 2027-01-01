@@ -47,7 +47,7 @@ impl Vm {
         // Its own declaration may look the name up again (a parent that is
         // missing): that lookup goes on to the autoloaders.
         let guard = format!("bundled {lowercase}");
-        if !self.autoload.active.insert(guard.clone()) {
+        if !self.autoload.active.insert(&guard) {
             return Ok(None);
         }
         let result = self.run_bundled(loader, source).await;

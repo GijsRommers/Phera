@@ -10,6 +10,7 @@
 
 use crate::{
     Vm,
+    autoload::RequiredDeclaration,
     calls::frame::Frame,
     exceptions::{Thrown, throwable_root},
     finally::Continuation,
@@ -22,8 +23,9 @@ use phera_value::{ArrayKey, Object, Value};
 impl Vm {
     /// Goes on in the `catch` or `finally` for an exception, when that is
     /// all there is to do. The async shell takes the error otherwise
-    /// (`Vm::recover`): it loads a class, runs a destructor or an error
-    /// handler first, or gives the exception to native code.
+    /// (`Vm::recover`): it runs a destructor or an error handler first, or
+    /// gives the exception to native code. A class that is missing is loaded
+    /// in the loop too (`calls::class_loads`).
     #[cold]
     #[inline(never)]
     pub(crate) fn catch_in_loop(
@@ -31,6 +33,9 @@ impl Vm {
         error: NativeError,
         stop: usize,
     ) -> Result<(), NativeError> {
+        if crate::autoload::ClassMiss::is(&error) {
+            return self.start_class_load(error, stop);
+        }
         let is_thrown = match &error {
             NativeError::Unwind(payload) => payload.0.is::<Thrown>(),
             NativeError::Throw { .. } => true,
@@ -111,7 +116,14 @@ impl Vm {
             if skip_handlers == Some(self.call_stack.depth()) {
                 skip_handlers = None;
             }
-            self.discard_exception_frame()?;
+            let declaration = self.discard_exception_frame()?;
+            if declaration.is_some() {
+                let error = Thrown {
+                    object,
+                    skip_handlers,
+                };
+                return Err(self.required_declaration_failure(error.into_error(), declaration));
+            }
         }
         Err(Thrown {
             object,
@@ -205,7 +217,9 @@ impl Vm {
     }
 
     /// Include symbol-table changes survive exceptional exit just as normal return.
-    fn discard_exception_frame(&mut self) -> Result<(), NativeError> {
+    /// The answer is that of [`Vm::abandon_native_loop`].
+    fn discard_exception_frame(&mut self) -> Result<Option<RequiredDeclaration>, NativeError> {
+        let mut declaration = None;
         if self.call_stack.current_iterates()
             && let Some(frame) = self.current()
         {
@@ -236,12 +250,12 @@ impl Vm {
                 .release_frame(&self.object_ids, frame.start(), frame.base());
             // The built-in that called it lets go of its result after that.
             if frame.returns_to_native_loop() {
-                self.abandon_native_loop();
+                declaration = self.abandon_native_loop();
             }
         }
         self.fail_looped_generator()?;
         self.restore_lexical_silence(None);
-        Ok(())
+        Ok(declaration)
     }
 
     /// Empties the temporaries of a frame that leaves in the middle of a

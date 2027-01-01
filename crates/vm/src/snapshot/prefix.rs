@@ -409,11 +409,12 @@ impl Vm {
     }
 
     /// Whether something waits for the running code that a copy cannot hold.
-    /// `array_map` runs a PHP callback in the same loop as its caller, and
-    /// only its callback site tells.
+    /// `array_map` and a class load run PHP code in the same loop as the
+    /// code that needs them.
     fn inside_a_call(&self) -> bool {
         !self.closure_captures.is_empty()
             || !self.native_callback_sites.is_empty()
+            || !self.call_stack.native_loops.is_empty()
             || self.pending_dimension.is_some()
             || self.initializer_class.is_some()
     }

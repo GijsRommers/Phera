@@ -188,6 +188,14 @@ async fn an_end_inside_a_call_keeps_the_steps_before_it() {
              if ($name === 'Late') { class_alias('Part1', $name); }
          });
          $r[] = get_class(new Late);",
+        // Two loads in each other, and the second loader for both.
+        "spl_autoload_register(function ($name) use (&$r) { $r[] = \"asked for $name\"; });
+         spl_autoload_register(function ($name) {
+             if ($name === 'Outer') { new Inner; class_alias('Part1', $name); return; }
+             hrtime(true);
+             class_alias('Part2', $name);
+         });
+         $r[] = get_class(new Outer);",
         "$zero = 0;
          try { $r[] = 1 % $zero; } catch (DivisionByZeroError $e) { $r[] = $e->getMessage(); }",
     ] {

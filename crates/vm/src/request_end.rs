@@ -109,7 +109,8 @@ impl Vm {
             self.registers
                 .release_frame(&self.object_ids, frame.start(), frame.base());
             if frame.returns_to_native_loop() {
-                self.abandon_native_loop();
+                // No class declaration goes on after this.
+                let _ = self.abandon_native_loop();
             }
         }
         self.call_stack.forget_looped();

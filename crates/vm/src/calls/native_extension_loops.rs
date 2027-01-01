@@ -142,6 +142,7 @@ impl Vm {
                 }
                 native_loop.converts_arguments
                     || native_loop.delayed.is_some()
+                    || native_loop.load.as_ref().is_some_and(|load| load.waits)
                     || native_loop
                         .extension
                         .as_ref()
@@ -152,10 +153,12 @@ impl Vm {
     /// An exception came out of the PHP code the innermost native loop waited
     /// for: the built-in ends with it. No frame does that, as the callback's
     /// is gone.
-    pub(crate) fn abandon_waiting_native_loop(&mut self) {
-        if self.native_loop_waits() {
-            self.abandon_native_loop();
+    pub(crate) fn abandon_waiting_native_loop(&mut self, error: NativeError) -> NativeError {
+        if !self.native_loop_waits() {
+            return error;
         }
+        let declaration = self.abandon_native_loop();
+        self.required_declaration_failure(error, declaration)
     }
 
     /// Goes on with a native loop that waits. The string it asked for is
@@ -173,6 +176,9 @@ impl Vm {
             let origin = state.origin;
             let entered = self.enter_converted_loop_callback(origin).await;
             return entered.map_err(|error| self.end_failed_loop(error));
+        }
+        if self.take_waiting_loader() {
+            return Box::pin(self.call_waiting_loader()).await;
         }
         let Some(value) = self
             .extension_loop()
