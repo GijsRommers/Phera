@@ -59,10 +59,13 @@ unset($guard);
         let log = std::fs::read_to_string(trace.path()).unwrap();
         // Once from inside the running loop, and once from the start, which
         // needs more calls. No request compiles again.
-        assert_eq!(log.matches("jit compile score @2 ").count(), 1, "{log}");
-        assert_eq!(log.matches("jit compile score @0 ").count(), 1, "{log}");
-        assert_eq!(log.matches("jit compile ").count(), 2, "{log}");
-        assert!(log.matches("jit exit score ").count() >= 100, "{log}");
+        let compiled = |what: &str| log.matches(&format!("jit compile {what}")).count();
+        assert_eq!(compiled("loop score @2 "), 1, "{log}");
+        assert_eq!(compiled("score @0 "), 1, "{log}");
+        assert_eq!(compiled(""), 2, "{log}");
+        let ran = log.matches("jit exit loop score ").count();
+        let ran = ran + log.matches("jit exit score ").count();
+        assert!(ran >= 100, "{log}");
     }
 }
 

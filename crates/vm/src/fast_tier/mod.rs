@@ -81,6 +81,8 @@ impl FastOp {
 pub(crate) enum Op {
     // Specialized unboxed inner-loop entry (guarded fallback to tagged ops)
     EnterScalarLoop,
+    /// An `EnterScalarLoop` that native code can go on with.
+    OfferScalarLoop,
     EnterListLoop,
 
     // Fused rotated-loop latches
@@ -384,6 +386,8 @@ pub(crate) struct FastFunction {
     pub(crate) bound_names: named_calls::BoundNames,
     /// For a function with a loop that native code may run.
     pub(crate) hand_over: Option<HandOver>,
+    /// For each of `scalar_loops` that native code may run.
+    pub(crate) offers: Box<[Option<HandOver>]>,
 }
 
 /// When Tier 2 stops after the first rounds of a loop to let native code go

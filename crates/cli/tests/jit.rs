@@ -36,7 +36,7 @@ fn jit_on_off_and_php_agree_at_side_exits() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{log}");
         assert_eq!(
             log.lines()
-                .any(|line| line.starts_with("jit exit spin ") && !line.ends_with("work=0")),
+                .any(|line| line.starts_with("jit exit loop spin ") && !line.ends_with("work=0")),
             enabled == "1",
             "{log}"
         );
@@ -322,6 +322,19 @@ fn native_loops_keep_objects_in_their_variables() {
             "throws",
             "weak",
         ],
+    );
+}
+
+/// Tier 2 leaves a long loop that only calculates to native code, and goes on
+/// where that stops.
+#[test]
+fn loops_over_numbers_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/number-loops.php"
+        ),
+        &["escapes", "nested", "lengths", "adds"],
     );
 }
 

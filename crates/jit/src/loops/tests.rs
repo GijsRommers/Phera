@@ -348,3 +348,41 @@ fn callees_stay_alive() {
     };
     assert_eq!(code.as_ptr(), address);
 }
+
+/// A loop that only calculates goes native without any call. One with a loop in
+/// it does not, and the loop inside it does.
+#[test]
+fn a_loop_without_calls_is_taken_too() {
+    let add = |dst, lhs, rhs| I::BinaryInt {
+        op: BinaryOp::Add,
+        dst: Reg(dst),
+        lhs: Reg(lhs),
+        rhs,
+    };
+    let below = |rhs, target| I::BinaryBranchIf {
+        op: BinaryOp::Less,
+        lhs: Reg(1),
+        rhs: Reg(rhs),
+        target: Target(target),
+    };
+    let sum = I::AssignOp {
+        op: BinaryOp::Add,
+        local: Reg(0),
+        src: Reg(1),
+    };
+    let end = I::Return { src: Reg(0) };
+    let mut vm = vm(Value::Int(0), 100);
+    vm.functions[0] = function(5, vec![I::Nop, sum, add(1, 1, 1), below(2, 1), end]);
+    assert!(calculates(&vm.functions[0], 1));
+    let (found, native) = build(&vm, 1, true, false).unwrap();
+    let left = found.run(&native, &vm, 1, 1000).unwrap();
+    assert_eq!((left.ip, left.work), (4, 99));
+    store(&mut vm, left);
+    assert_eq!((int(&vm, 0), int(&vm, 1)), (99 * 50, 100));
+
+    let code = vec![I::Nop, sum, add(1, 1, 1), below(2, 2), below(2, 1), end];
+    let nested = function(5, code);
+    assert!(!calculates(&nested, 1) && calculates(&nested, 2));
+    let calls = self::vm(Value::Int(0), 100);
+    assert!(!calculates(&calls.functions[0], 1));
+}

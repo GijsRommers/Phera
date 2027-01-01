@@ -26,7 +26,7 @@ use crate::fast_tier::dynamic_calls;
 use crate::fast_tier::foreach;
 use crate::fast_tier::int_rec::run_int_rec_entry;
 use crate::fast_tier::oop::{self, NewResult, StaticEntry};
-use crate::fast_tier::scalar_loop::{ScalarExit, try_run_scalar_loop};
+use crate::fast_tier::scalar_loop::{ScalarExit, offer_scalar_loop, try_run_scalar_loop};
 use crate::fast_tier::stack::{
     Bits, Entered, FastFrame, FastStack, FreeSlots, Running, Tags, WINDOW,
 };
@@ -2118,6 +2118,14 @@ pub(crate) fn run_fast<'a, const DUE: bool>(
                     // Entry guard did not match (e.g. iter 0 has TAG_INT for a
                     // float reg): fall through into the tagged ops at `ip + 1`!
                     ip += 1;
+                }
+                Op::OfferScalarLoop => {
+                    let Some(ran) = offer_scalar_loop(cur_fn, ip, scratch, (t, v), work) else {
+                        work = 0;
+                        yield_now = true;
+                        break 'frame_loop;
+                    };
+                    (ip, work) = ran;
                 }
                 Op::EnterListLoop => {
                     let ll = &cur_fn.list_loops[op.imm as usize];

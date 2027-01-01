@@ -12,10 +12,11 @@
 //! - 1-op counter+accumulator loops, run in closed form when nothing overflows
 //! - Exact overflow, division-by-zero, and yield fallback back to `FastVm`
 
-use crate::fast_tier::stack::{Bits, Tags};
+use crate::calls::execution_loop::YIELD_AFTER_STEPS;
+use crate::fast_tier::stack::{Bits, FastScratch, OFFER_AFTER, Offered, Tags};
 use crate::fast_tier::{
-    CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastOp, Op,
-    TAG_FLOAT, TAG_HEAP, TAG_INT,
+    CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastFunction, FastOp,
+    Op, TAG_FLOAT, TAG_HEAP, TAG_INT,
 };
 
 pub(crate) const MAX_SCALAR_SLOTS: usize = 32;
@@ -149,6 +150,60 @@ pub(crate) enum ScalarExit {
         fallback_fast_ip: usize,
         spent: usize,
     },
+}
+
+/// Runs the loop that the `Op::OfferScalarLoop` at `ip` enters, with `work`
+/// done since the last yield. Returns where to go on and the work after it, or
+/// `None` to stop at `ip`: because the work is done, or, after [`OFFER_AFTER`]
+/// rounds, to leave the rest to native code as `scratch.offered`.
+#[inline(never)]
+pub(crate) fn offer_scalar_loop(
+    function: &FastFunction,
+    ip: usize,
+    scratch: &mut FastScratch,
+    (t, v): (&mut Tags, &mut Bits),
+    mut work: usize,
+) -> Option<(usize, usize)> {
+    let index = function.ops[ip].imm as usize;
+    let sl = &function.scalar_loops[index];
+    let mut budget = YIELD_AFTER_STEPS.saturating_sub(work).max(1);
+    let offer = function.offers[index]
+        .as_ref()
+        .filter(|_| scratch.offers && budget > OFFER_AFTER);
+    let first = if offer.is_some() { OFFER_AFTER } else { budget };
+    let mut exit = try_run_scalar_loop(sl, t, v, first);
+    if let (Some(offer), Some(ScalarExit::Yield)) = (offer, &exit) {
+        work += first;
+        budget -= first;
+        if offer.due() {
+            scratch.offered = Some(Offered {
+                function: function.index,
+                index,
+                work,
+            });
+            return None;
+        }
+        exit = try_run_scalar_loop(sl, t, v, budget);
+    }
+    match exit {
+        Some(ScalarExit::Exit {
+            next_fast_ip: usize::MAX,
+            spent,
+        }) => Some((sl.fallthrough_fast_ip as usize, work + spent)),
+        Some(
+            ScalarExit::Exit {
+                next_fast_ip: next,
+                spent,
+            }
+            | ScalarExit::Fallback {
+                fallback_fast_ip: next,
+                spent,
+            },
+        ) => Some((next, work + spent)),
+        Some(ScalarExit::Yield) => None,
+        // The instructions after it do the loop.
+        None => Some((ip + 1, work)),
+    }
 }
 
 /// Entry guard + setup + execution + write-back for `Op::EnterScalarLoop`.
