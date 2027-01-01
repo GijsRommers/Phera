@@ -92,7 +92,12 @@ impl Vm {
         error: NativeError,
         stop: usize,
     ) -> Result<(), NativeError> {
-        self.abandon_waiting_native_loop();
+        let error = self.abandon_waiting_native_loop(error);
+        // From compiled code, or an instruction of the async dispatch.
+        let error = match self.start_class_load(error, stop) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
         let error = match crate::autoload::ClassMiss::take(error) {
             Ok(miss) => match self.resume_class_fetch(miss).await {
                 Ok(()) => return Ok(()),
@@ -389,7 +394,9 @@ impl Vm {
             if !self.error_handlers.pending.is_empty() {
                 self.drain_error_handlers().await?;
             }
-            if self.destructors_due() {
+            if self.generator_releases_pending() {
+                Box::pin(self.drain_released_generators()).await?;
+            } else if self.destructors_due() {
                 Box::pin(self.run_destructors()).await?;
             }
             self.continue_waiting_native_loop().await?;

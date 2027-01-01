@@ -27,6 +27,7 @@ pub(crate) mod callback_binding;
 mod callback_bodies;
 pub(crate) mod callback_execution;
 pub(crate) mod callback_references;
+mod class_loads;
 pub(crate) mod closure_calls;
 pub(crate) mod closure_sites;
 mod direct_entry;

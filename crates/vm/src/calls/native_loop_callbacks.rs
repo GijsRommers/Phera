@@ -315,7 +315,7 @@ pub(super) fn walks_by_reference(code: &CodeTable, function: FunctionIndex) -> b
 }
 
 /// The PHP function a callback runs, if it is one.
-fn callback_function(callee: &Callee) -> Option<FunctionIndex> {
+pub(super) fn callback_function(callee: &Callee) -> Option<FunctionIndex> {
     match &callee.target {
         CallTarget::User(function) => Some(*function),
         CallTarget::Method { method, .. } => match method.body {
@@ -357,8 +357,8 @@ impl Vm {
     #[inline(never)]
     pub(super) fn end_failed_loop(&mut self, error: NativeError) -> NativeError {
         let error = self.materialize_error(error);
-        self.abandon_native_loop();
-        error
+        let declaration = self.abandon_native_loop();
+        self.required_declaration_failure(error, declaration)
     }
 
     /// Enters the callback with any number of arguments, which are moved out.

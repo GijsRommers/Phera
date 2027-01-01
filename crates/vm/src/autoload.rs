@@ -11,9 +11,41 @@ use crate::{Vm, calls::call_state::Callee, classes::Class, error_traces::NativeT
 pub(crate) struct Autoloaders {
     pub(crate) callbacks: Vec<Option<RegisteredLoader>>,
     pub(crate) extensions: Option<String>,
-    pub(crate) active: HashSet<String>,
+    pub(crate) active: ActiveLoads,
     pub(crate) declaring: Vec<DeclaringClass>,
     pub(super) pending: Vec<PendingClass>,
+}
+
+/// The names of the classes that are being loaded: PHP does not ask the
+/// autoloaders for one of them again. A load is rarely in more than three
+/// others, so this is a list. Fibers end their loads in any order.
+#[derive(Default)]
+pub(crate) struct ActiveLoads(Vec<Box<str>>);
+
+impl ActiveLoads {
+    /// Adds `name`. `false` when it is there already, in any case.
+    pub(crate) fn insert(&mut self, name: &str) -> bool {
+        let is_new = self.position(name).is_none();
+        if is_new {
+            self.0.push(name.into());
+        }
+        is_new
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        if let Some(position) = self.position(name) {
+            self.0.remove(position);
+        }
+    }
+
+    /// The innermost load first. Names of one namespace differ at the end.
+    fn position(&self, name: &str) -> Option<usize> {
+        self.0.iter().rposition(|active| {
+            active.len() == name.len()
+                && std::iter::zip(active.bytes().rev(), name.bytes().rev())
+                    .all(|(a, b)| a.eq_ignore_ascii_case(&b))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -50,7 +82,35 @@ enum MissFailure {
     },
 }
 
+/// A class whose declaration cannot do without a class that an autoloader
+/// failed to load.
+pub(crate) struct RequiredDeclaration {
+    class: String,
+    file: String,
+    line: usize,
+}
+
 impl ClassMiss {
+    /// The one class this miss needs, as the autoloaders are given its
+    /// name. `None` for a class that waits for the types of a signature,
+    /// and for any other error.
+    pub(crate) fn loadable_name(error: &NativeError) -> Option<&str> {
+        let NativeError::Unwind(Unwind(payload)) = error else {
+            return None;
+        };
+        let miss = payload.downcast_ref::<Self>()?;
+        matches!(
+            miss.failure,
+            MissFailure::Lookup(_) | MissFailure::Member(..)
+        )
+        .then(|| miss.loaded_name())
+    }
+
+    /// The class name without a leading backslash.
+    pub(crate) fn loaded_name(&self) -> &str {
+        self.name.strip_prefix('\\').unwrap_or(&self.name)
+    }
+
     pub(crate) fn keep_pending_shape(error: &mut NativeError) {
         if let NativeError::Unwind(Unwind(payload)) = error
             && let Some(miss) = payload.downcast_mut::<Self>()
@@ -203,37 +263,46 @@ impl Vm {
         if let Some(class) = self.load_bundled_class(callback_name).await? {
             return Ok(Some(class));
         }
-        if self.autoload.callbacks.is_empty()
-            || callback_name.is_empty()
-            || !callback_name.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\\') || byte >= 128
-            })
-        {
+        if !self.asks_autoloaders(callback_name) {
             return Ok(None);
         }
-        let key = callback_name.to_ascii_lowercase();
-        if !self.autoload.active.insert(key.clone()) {
+        if !self.autoload.active.insert(callback_name) {
             return Ok(None);
         }
         let result = self.call_autoloaders(callback_name, origin).await;
-        self.autoload.active.remove(&key);
+        self.autoload.active.remove(callback_name);
         result?;
-        let loaded = self.classes.get(name);
-        // A fork tells its worker which classes its requests autoload, so
-        // that a re-boot can declare them in the snapshot.
-        if loaded.is_some()
-            && self.snapshot.mode == super::SnapshotMode::Forked
+        // Not `get`, which takes a backslash off: `\\Invoice` names no class.
+        let loaded = self.classes.get_unqualified(callback_name.as_bytes());
+        let loaded = loaded.cloned();
+        if loaded.is_some() {
+            self.note_autoload(callback_name);
+        }
+        Ok(loaded)
+    }
+
+    /// Whether the autoloaders are asked for a class of this name, which
+    /// has no leading backslash.
+    pub(crate) fn asks_autoloaders(&self, name: &str) -> bool {
+        !self.autoload.callbacks.is_empty()
+            && !name.is_empty()
+            && name.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\\') || byte >= 128
+            })
+    }
+
+    /// An autoloader has declared the class `name`. A fork tells its worker
+    /// which classes its requests autoload, so that a re-boot can declare
+    /// them in the snapshot.
+    pub(crate) fn note_autoload(&self, name: &str) {
+        if self.snapshot.mode == super::SnapshotMode::Forked
             && let Some(sink) = &self.snapshot.warmup_sink
         {
             let mut list = sink.borrow_mut();
-            if !list
-                .iter()
-                .any(|class| class.eq_ignore_ascii_case(callback_name))
-            {
-                list.push(callback_name.to_owned());
+            if !list.iter().any(|class| class.eq_ignore_ascii_case(name)) {
+                list.push(name.to_owned());
             }
         }
-        Ok(loaded)
     }
 
     /// Read the live list after each call so removing or appending loaders takes effect.
@@ -261,6 +330,10 @@ impl Vm {
             let Some(loader) = loader else { continue };
             self.invoke_resolved_callable(loader.callee, [Value::from(name)])
                 .await?;
+            // PHP lets go of what the loader returned before the next one runs.
+            if self.destructors_due() || self.generator_releases_pending() {
+                Box::pin(self.run_destructors()).await?;
+            }
             if self.classes.get_unqualified(name.as_bytes()).is_some() {
                 break;
             }
@@ -277,6 +350,11 @@ impl Vm {
         if completed_declaration {
             return Ok(());
         }
+        self.repeat_class_fetch()
+    }
+
+    /// Has the current frame run the instruction again that found no class.
+    pub(crate) fn repeat_class_fetch(&mut self) -> Result<(), NativeError> {
         let frame = self
             .call_stack
             .current_mut()
@@ -302,31 +380,62 @@ impl Vm {
         if let MissFailure::MethodSignatures(pending) = miss.failure {
             return self.finish_pending_class(pending).await;
         }
-        let Some(declaring) = miss.declaring.take() else {
+        let Some(declaration) = self.enter_declaration(&mut miss) else {
             return self.load_class_miss(miss).await;
         };
-        let depth = self.autoload.declaring.len();
-        self.autoload.declaring.push(declaring);
         let result = self.load_class_miss(miss).await;
-        let required = self
-            .autoload
-            .declaring
-            .get(depth)
+        self.leave_declaration(declaration, result)
+    }
+
+    /// The place in `Autoloaders::declaring` of the class declaration that
+    /// waits for `miss`, which it has while the class is loaded.
+    pub(crate) fn enter_declaration(&mut self, miss: &mut ClassMiss) -> Option<usize> {
+        let declaring = miss.declaring.take()?;
+        self.autoload.declaring.push(declaring);
+        Some(self.autoload.declaring.len() - 1)
+    }
+
+    /// The load that the class declaration at `depth` waited for ended with
+    /// `result`.
+    pub(crate) fn leave_declaration(
+        &mut self,
+        depth: usize,
+        result: Result<(), NativeError>,
+    ) -> Result<(), NativeError> {
+        let required = self.take_declaration(depth);
+        result.map_err(|error| self.required_declaration_failure(error, required))
+    }
+
+    /// Takes the class declaration at `depth` off `Autoloaders::declaring`.
+    /// It is in the answer when a class that was loaded meanwhile needs it.
+    pub(crate) fn take_declaration(&mut self, depth: usize) -> Option<RequiredDeclaration> {
+        let entry = self.autoload.declaring.get(depth);
+        let required = entry
             .filter(|entry| entry.required.get())
             .and_then(|entry| {
                 let declaration = entry.unit.classes.get(entry.index.index())?;
-                Some((
-                    declaration.name.clone(),
-                    entry.unit.file.clone(),
-                    declaration.line as usize,
-                ))
+                Some(RequiredDeclaration {
+                    class: declaration.name.clone(),
+                    file: entry.unit.file.clone(),
+                    line: declaration.line as usize,
+                })
             });
         self.autoload.declaring.truncate(depth);
-        match (result, required) {
-            (Err(error), Some((class, file, line))) => {
-                Err(self.variance_autoload_failure(error, &class, None, file, line))
+        required
+    }
+
+    /// `error`, with which an autoloader ended, or the fatal error that it
+    /// is for the class declaration that needs the class.
+    pub(crate) fn required_declaration_failure(
+        &self,
+        error: NativeError,
+        declaration: Option<RequiredDeclaration>,
+    ) -> NativeError {
+        match declaration {
+            Some(RequiredDeclaration { class, file, line }) => {
+                self.variance_autoload_failure(error, &class, None, file, line)
             }
-            (result, _) => result,
+            None => error,
         }
     }
 
