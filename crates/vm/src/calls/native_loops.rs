@@ -34,7 +34,8 @@
 //! the callback site pushed while it runs, as before.
 //!
 //! `$attribute->newInstance()` is a loop of one step, the attribute's
-//! constructor (`calls::native_attributes`).
+//! constructor (`calls::native_attributes`). The autoloaders that are asked
+//! for a class run the same way (`calls::class_loads`).
 //!
 //! An extension's built-in takes the same road when it comes as a
 //! `CallbackLoop` (`preg_replace_callback`, see
@@ -48,8 +49,10 @@ use phera_extension_api::NativeError;
 use phera_value::{ArrayKey, PhpArray, Value};
 
 use crate::Vm;
+use crate::autoload::RequiredDeclaration;
 use crate::calls::call_state::Callee;
 use crate::calls::callback_binding::ArgumentOrigin;
+use crate::calls::class_loads::ClassLoad;
 use crate::calls::execution_loop::BatchExit;
 use crate::calls::native_loop_starts::loop_arguments;
 use crate::calls::native_loop_steps::{LoopTurn, Walk, is_nan, next_comparison};
@@ -83,6 +86,8 @@ pub(crate) struct NativeLoop {
     pub(super) walk: Option<Box<Walk>>,
     /// Or an extension's built-in, with its own state.
     pub(super) extension: Option<Box<ExtensionLoop>>,
+    /// Or a class that autoloaders are asked for.
+    pub(super) load: Option<Box<ClassLoad>>,
     /// The prepared call of the callback has an object for a `string`
     /// parameter: its `__toString()` runs with the pending callbacks.
     pub(super) converts_arguments: bool,
@@ -159,6 +164,7 @@ impl NativeLoop {
             sort: None,
             walk: None,
             extension: None,
+            load: None,
             converts_arguments: false,
             delayed: None,
             repeat: None,
@@ -185,6 +191,9 @@ pub(super) enum Kind {
     /// `$attribute->newInstance()`: one call of a constructor, whose object
     /// (`carry`) is the result (`calls::native_attributes`).
     Construct,
+    /// No built-in, but the autoloaders that are asked for a class
+    /// (`load`, see `calls::class_loads`). It has no callback site.
+    Load,
 }
 
 /// `array_filter`'s mode: the value, the key (`ARRAY_FILTER_USE_KEY`) or
@@ -638,6 +647,16 @@ impl Vm {
         if state.extension.is_some() {
             return self.resume_extension_loop(value);
         }
+        if state.load.is_some() {
+            // PHP lets go of what an autoloader returned before the load
+            // goes on.
+            drop(value);
+            if self.destructors_due() || self.generator_releases_pending() {
+                self.delay_native_loop(LoopTurn::Returned(Value::Null));
+                return Ok(());
+            }
+            return self.call_next_loader();
+        }
         let queued = self.error_handlers.pending.len();
         // A comparison's result can warn or be deprecated, for which the
         // sort needs the whole VM.
@@ -710,19 +729,23 @@ impl Vm {
     }
 
     /// An exception left the callback frame of the innermost native loop:
-    /// the built-in ends with it.
+    /// the built-in ends with it. The answer is the class declaration that
+    /// waited for an autoloader and needs its class.
     #[cold]
     #[inline(never)]
-    pub(crate) fn abandon_native_loop(&mut self) {
-        if let Some(mut state) = self.call_stack.native_loops.pop() {
-            state.abandon(&mut self.state);
-            let extension = state.extension.take();
-            if let Some(mut state) = extension.and_then(|extension| extension.state) {
-                state.abandon(self);
-            }
-            drop(state);
-            self.finish_native_loop_site();
+    pub(crate) fn abandon_native_loop(&mut self) -> Option<RequiredDeclaration> {
+        let mut state = self.call_stack.native_loops.pop()?;
+        if let Some(load) = &state.load {
+            return self.abandon_class_load(load);
         }
+        state.abandon(&mut self.state);
+        let extension = state.extension.take();
+        if let Some(mut state) = extension.and_then(|extension| extension.state) {
+            state.abandon(self);
+        }
+        drop(state);
+        self.finish_native_loop_site();
+        None
     }
 
     /// Takes the built-in out of traces again.

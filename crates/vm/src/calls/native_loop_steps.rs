@@ -252,6 +252,8 @@ impl NativeLoop {
                 | Kind::Walk
                 | Kind::Forward
                 | Kind::Construct => true,
+                // The next autoloader needs the whole VM.
+                Kind::Load => false,
             }
     }
 
@@ -404,6 +406,7 @@ impl NativeLoop {
             }
             // What a constructor returns is ignored.
             Kind::Construct => return Ok(None),
+            Kind::Load => return Err(internal_error!("native loop kind")),
             Kind::Walk => {
                 if let Some(walk) = &mut self.walk {
                     walk.leave_element(state);
@@ -440,7 +443,7 @@ impl NativeLoop {
                     None => Err(internal_error!("native loop sort")),
                 };
             }
-            Kind::Forward | Kind::Construct => {
+            Kind::Forward | Kind::Construct | Kind::Load => {
                 return Err(internal_error!("a call without elements"));
             }
             Kind::Map2 => {
@@ -493,7 +496,9 @@ impl NativeLoop {
     /// The value the built-in's call evaluates to, once it is done.
     pub(super) fn into_result(self) -> Value {
         match self.kind {
-            Kind::Reduce | Kind::Forward | Kind::Construct | Kind::Search(_) => self.carry,
+            Kind::Reduce | Kind::Forward | Kind::Construct | Kind::Search(_) | Kind::Load => {
+                self.carry
+            }
             Kind::Map | Kind::Map2 | Kind::Filter(_) => Value::Array(Shared::new(self.result)),
             Kind::Stepped | Kind::Walk => Value::Bool(true),
         }
