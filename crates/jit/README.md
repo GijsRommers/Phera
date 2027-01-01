@@ -30,6 +30,11 @@ for native code each time that the loop has gone round for a while. Tier 2
 stops once, after 64 rounds, to offer the loop, and goes on with it when native
 code does not take it; then it leaves out the offer for a while in the same way.
 
+An innermost loop that only calculates with local variables is compiled as a
+whole by [`loops`](src/loops/mod.rs). Tier 2 offers each one by itself, also in
+a function that it called, and asks for 96 rounds after the offer
+([decision](../../docs/decisions/2027-01-01-tier-2-offers-long-number-loops-to-native-code.md)).
+
 The VM tries the JIT at the existing cold tier transition. A candidate
 needs 16 entries at IP zero or two visits to a resumed IP, which is the start
 of a loop that has run for at least 64 rounds. The same thresholds apply to

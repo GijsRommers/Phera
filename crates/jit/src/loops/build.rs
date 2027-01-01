@@ -288,8 +288,51 @@ fn target_of(op: &I) -> Option<usize> {
     )
 }
 
-/// Compiles the loop that starts at `ip` of the running function, if it calls
-/// functions. `None` when it needs something that this does not know.
+/// Whether the loop that starts at `ip` only calculates with local variables,
+/// which [`build`] can compile as a whole while they hold numbers.
+pub fn calculates(body: &Function, ip: usize) -> bool {
+    usize::from(body.registers) <= REGISTERS
+        && end_of(body, ip).is_some_and(|end| {
+            end - ip <= INSTRUCTIONS
+                && body.instructions[ip..end].iter().all(|op| {
+                    matches!(
+                        op,
+                        I::Nop
+                            | I::LoadInt { .. }
+                            | I::LoadNull { .. }
+                            | I::LoadBool { .. }
+                            | I::LoadConst { .. }
+                            | I::AssignConst { .. }
+                            | I::Move { .. }
+                            | I::Assign { .. }
+                            | I::AssignTake { .. }
+                            | I::Clear { .. }
+                            | I::ClearSet { .. }
+                            | I::Unary { .. }
+                            | I::Cast { .. }
+                            | I::Binary { .. }
+                            | I::BinaryInt { .. }
+                            | I::AssignOp { .. }
+                            | I::AssignOpTake { .. }
+                            | I::IncDecLocal { .. }
+                            | I::IncLocalJump { .. }
+                            | I::Jump { .. }
+                            | I::JumpIf { .. }
+                            | I::JumpIfNot { .. }
+                            | I::JumpIfNull { .. }
+                            | I::JumpIfNotNull { .. }
+                            | I::BinaryBranch { .. }
+                            | I::BinaryBranchIf { .. }
+                            | I::BinaryIntBranch { .. }
+                            | I::BinaryIntBranchIf { .. }
+                            | I::IssetLocal { .. }
+                    )
+                })
+        })
+}
+
+/// Compiles the loop that starts at `ip` of the running function, with the
+/// functions it calls. `None` when it needs something that this does not know.
 /// `whole` asks for one that leaves nothing in the loop to the VM.
 /// `trace` prints what the VM has to do.
 pub(in super::super) fn build(
@@ -303,15 +346,15 @@ pub(in super::super) fn build(
         return None;
     }
     let end = end_of(body, ip)?;
+    // One without calls that stops in every round or two is not worth it.
+    // While it only calculates, it stops at a value of another kind at most.
     let calls = body.instructions[ip..end].iter().any(|op| {
         matches!(
             op,
             I::CallMethod { .. } | I::CallDirect { .. } | I::Call { .. } | I::New { .. }
         )
     });
-    if !calls {
-        return None;
-    }
+    let whole = whole || !calls && !calculates(body, ip);
     // Each walk finds what is alive at the end of a round. The next one starts
     // with that, until nothing changes.
     let mut carry = Vec::new();
@@ -513,10 +556,6 @@ fn walk(
         discarded: false,
     };
     walk.instructions(&frame, start, end)?;
-    let calls = walk.functions.len() > 1 || walk.found.makes;
-    if !calls {
-        return None;
-    }
     walk.finish(words, config)
 }
 

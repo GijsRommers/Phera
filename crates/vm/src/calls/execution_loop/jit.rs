@@ -93,7 +93,7 @@ impl Machine<'_> {
         use super::Arrival;
         let function = position.frame.function;
         let looping = arrival == Arrival::Looping;
-        if !matches!(arrival, Arrival::HandedOver(_))
+        if !matches!(arrival, Arrival::HandedOver(_) | Arrival::Offered)
             && self.code.rests_from_native(function, looping)
         {
             return None;
@@ -119,7 +119,7 @@ impl Machine<'_> {
             Arrival::Looping if exit.is_none() => {}
             Arrival::Looping => self.code.native_ran(function, true, long_enough),
             Arrival::HandedOver(entered) if long_enough => self.code.handed_over(entered, true),
-            Arrival::HandedOver(_) | Arrival::Aligning => {}
+            Arrival::HandedOver(_) | Arrival::Offered | Arrival::Aligning => {}
         }
         if !long_enough
             && self.code.facts(function).fast_candidate.only_native()

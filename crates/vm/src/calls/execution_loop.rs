@@ -64,6 +64,10 @@ const TIER_TWO_AT_MOST: usize = 4096;
 /// Going into Tier 2 and out again costs about what this many rounds or calls
 /// in it save.
 const WORTH_ENTERING: usize = 64;
+// The first rounds have a budget of `WORTH_ENTERING`. Nothing may be offered in
+// them: the next run of Tier 2 would take the offer for its own, with a wrong
+// position and wrong work.
+const _: () = assert!(crate::fast_tier::stack::OFFER_AFTER >= WORTH_ENTERING);
 /// The same for native code: 12 to 16 rounds of a loop when its code is warm
 /// in the processor's caches, about 64 when it is not.
 #[cfg(all(
@@ -94,6 +98,16 @@ enum Arrival {
     Looping,
     /// The same, after the first rounds in Tier 2, which came from this function.
     HandedOver(FunctionIndex),
+    /// Tier 2 stopped in a loop that native code takes as a whole.
+    #[cfg_attr(
+        not(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )),
+        allow(dead_code)
+    )]
+    Offered,
     /// Tier 2 goes on until it is at the start of a loop.
     Aligning,
 }
@@ -1783,6 +1797,81 @@ impl<'a> Machine<'a> {
     #[inline(never)]
     fn try_run_fast(
         &mut self,
+        position: Position,
+        arrival: Arrival,
+    ) -> Option<crate::fast_tier::FastExit> {
+        #[allow(unused_mut)]
+        let mut exit = self.run_fast_once(position, arrival)?;
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        while let Some(offered) = self
+            .fast_stack
+            .as_mut()
+            .and_then(|stack| stack.scratch.offered.take())
+        {
+            exit = self.after_offer(exit, offered);
+        }
+        Some(exit)
+    }
+
+    /// Tier 2 stopped at the start of a loop over numbers that has run for a
+    /// while. Native code goes on with it, and Tier 2 after it, or else Tier 2
+    /// at once.
+    #[cfg(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn after_offer(
+        &mut self,
+        exit: crate::fast_tier::FastExit,
+        offered: crate::fast_tier::stack::Offered,
+    ) -> crate::fast_tier::FastExit {
+        use crate::fast_tier::FastExit;
+        let FastExit::Deopt { position, .. } = exit else {
+            return exit;
+        };
+        self.work = offered.work;
+        if self.ids.has_doomed() {
+            return exit;
+        }
+        let work = self.work;
+        let native = self.run_native_loop(position, Arrival::Offered);
+        let long_enough = match &native {
+            None => false,
+            Some(FastExit::Deopt {
+                yield_now: false, ..
+            }) => self.work.saturating_sub(work) >= crate::fast_tier::stack::WORTH_OFFERING,
+            // It used up the budget.
+            Some(_) => true,
+        };
+        self.code.offered(offered, long_enough);
+        let next = match native {
+            None => position,
+            Some(FastExit::Deopt {
+                position,
+                yield_now: false,
+                ..
+            }) => position,
+            Some(exit) => return exit,
+        };
+        let stopped = FastExit::Deopt {
+            position: next,
+            yield_now: false,
+            left_again: None,
+            compile_callee: None,
+        };
+        self.run_fast_once(next, Arrival::Aligning)
+            .unwrap_or(stopped)
+    }
+
+    /// One run of [`Machine::try_run_fast`]: until native code or Tier 2 stops.
+    #[inline(always)]
+    fn run_fast_once(
+        &mut self,
         mut position: Position,
         arrival: Arrival,
     ) -> Option<crate::fast_tier::FastExit> {
@@ -1870,7 +1959,7 @@ impl<'a> Machine<'a> {
             && match arrival {
                 Arrival::Called => true,
                 Arrival::Looping => !self.starts_loop(position),
-                Arrival::HandedOver(_) | Arrival::Aligning => false,
+                Arrival::HandedOver(_) | Arrival::Offered | Arrival::Aligning => false,
             }
             && before + WORTH_ENTERING < YIELD_AFTER_STEPS
             && entry_fast.hand_over.as_ref().is_some_and(|it| it.due());
@@ -1878,6 +1967,7 @@ impl<'a> Machine<'a> {
             .fast_stack
             .get_or_insert_with(|| Box::new(crate::fast_tier::FastStack::new()));
         fast_stack.scratch.echo_open = self.echo.is_some_and(crate::output::EchoGate::allows);
+        fast_stack.scratch.offers = native;
         let waiting = cfg!(debug_assertions) && self.ids.holds_released();
         if first_rounds {
             self.work = YIELD_AFTER_STEPS - WORTH_ENTERING;

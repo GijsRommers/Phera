@@ -1,5 +1,7 @@
 use super::*;
-use crate::sound::{BuildConfig, close_and_analyze, discover_initial, test_support::*};
+use crate::sound::{
+    AnalyzedWorld, BuildConfig, close_and_analyze, discover_initial, test_support::*,
+};
 use phera_bytecode::Instruction as I;
 
 fn build(units: &[CompiledUnit], allow: &[DynamicKind]) -> AnalyzedWorld {
@@ -211,9 +213,10 @@ fn inherited_storage_is_parent_first_and_static_storage_is_separate() {
     child.functions.push(f);
     let w = build(&[child.clone(), base.clone()], &[]);
     let id = w.unit_facts[0].classes[0];
-    assert_eq!(w.sealed_method(id, "GETstatuscode"), Some(at(0, 1)));
-    assert_eq!(w.sealed_method(id, "getAttributes"), Some(at(1, 1)));
-    assert_eq!(w.sealed_method(id, "formatsForRequest"), None);
+    let method = |name| crate::sound::hierarchy::instance_method(&w.program_facts, id, name);
+    assert_eq!(method("getstatuscode"), Some(at(0, 1)));
+    assert_eq!(method("getattributes"), Some(at(1, 1)));
+    assert_eq!(method("formatsforrequest"), None);
     assert_eq!(w.native.slots(at(1, 1)).next().unwrap().slot, 0);
     for n in 1..=3 {
         let s = w.native.summary(at(0, n)).unwrap();
@@ -252,10 +255,6 @@ fn dynamic_or_ambiguous_receivers_never_get_a_sealed_target() {
     child.names[1] = "GETATTRIBUTES".into();
     let w = build(&[base.clone(), child.clone()], &[]);
     assert_eq!(w.native.summary(at(0, 1)), Err(Rejection::Override));
-    assert_eq!(
-        w.sealed_method(w.unit_facts[0].classes[0], "getAttributes"),
-        None
-    );
     child.classes[0].traits.push(TraitUse {
         names: vec!["Attributes".into()],
         adaptations: vec![],
@@ -618,10 +617,6 @@ fn a_typed_receiver_needs_a_single_non_nullable_class_and_no_private_collision()
     request.symbols.push(symbol("ParentRequest", None));
     let w = build(&[request, parent], &[]);
     assert_eq!(w.native.summary(at(0, 1)), Err(Rejection::Visibility));
-    assert_eq!(
-        w.sealed_method(w.unit_facts[0].classes[0], "getAttributes"),
-        None
-    );
 }
 
 #[test]

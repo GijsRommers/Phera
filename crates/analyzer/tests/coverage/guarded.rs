@@ -129,8 +129,6 @@ fn main() {
     }
     let mut layouts = 0;
     let mut nonempty = 0;
-    let mut methods = 0;
-    let mut checks = 0;
     #[cfg(baseline)]
     let docs = 0;
     #[cfg(not(baseline))]
@@ -148,61 +146,28 @@ fn main() {
             nonempty += usize::from(!slots.is_empty());
         }
     }
+    #[cfg(not(baseline))]
     for (unit, facts) in w.units.iter().zip(&w.unit_facts) {
         for (i, f) in std::iter::once(&unit.unit.main)
             .chain(&unit.unit.functions)
             .enumerate()
         {
-            #[cfg(baseline)]
+            let id = FunctionRef {
+                unit: facts.unit,
+                function: i as u32,
+            };
+            let hints = w.speculative_hints();
+            if f.return_type.is_none()
+                && f.parameters.iter().all(|p| p.ty.is_none())
+                && (hints.returns(id).is_some()
+                    || (0..f.parameters.len()).any(|j| hints.parameter(id, j).is_some()))
             {
-                let mut last = None;
-                for call in &facts.functions[i].calls {
-                    if call.flags.contains(CallFlags::METHOD_GUARD) && last != Some(call.at) {
-                        methods += 1;
-                        last = Some(call.at);
-                    }
-                    if call.flags.contains(CallFlags::ARGS_EXACT) {
-                        let count = match f.instructions[call.at as usize] {
-                            phera_bytecode::Instruction::CallDirect { count, .. } => count,
-                            phera_bytecode::Instruction::CallMethod { site, .. } => {
-                                f.method_sites[site.index()].arguments
-                            }
-                            _ => 0,
-                        };
-                        let target = &w.units[call.target.unit.0 as usize].unit.functions
-                            [call.target.function as usize - 1];
-                        checks += target
-                            .parameters
-                            .iter()
-                            .take(usize::from(count))
-                            .filter(|p| p.ty.is_some())
-                            .count();
-                    }
-                }
-            }
-            #[cfg(not(baseline))]
-            {
-                let id = FunctionRef {
-                    unit: facts.unit,
-                    function: i as u32,
-                };
-                for call in w.guarded_calls(id) {
-                    methods += usize::from(call.method.is_some());
-                    checks += call.exact_arguments.count_ones();
-                }
-                let hints = w.speculative_hints();
-                if f.return_type.is_none()
-                    && f.parameters.iter().all(|p| p.ty.is_none())
-                    && (hints.returns(id).is_some()
-                        || (0..f.parameters.len()).any(|j| hints.parameter(id, j).is_some()))
-                {
-                    docs += 1;
-                }
+                docs += 1;
             }
         }
     }
     println!(
-        "files={} skipped={} layouts={layouts} nonempty={nonempty} methods={methods} checks={checks} docs={docs} close_ms={:.2} total_ms={:.2}",
+        "files={} skipped={} layouts={layouts} nonempty={nonempty} docs={docs} close_ms={:.2} total_ms={:.2}",
         w.units.len(),
         w.compile_failures.len(),
         elapsed.as_secs_f64() * 1000.,
