@@ -40,9 +40,7 @@ mod test_support;
 mod tests;
 mod type_facts;
 
-pub use guarded::{
-    ClassCandidates, DeclaredType, GuardedCall, GuardedLayout, GuardedMethod, MethodGuard,
-};
+pub use guarded::{ClassCandidates, DeclaredType, GuardedLayout};
 pub use hints::{SpeculativeHint, SpeculativeHints};
 
 use std::collections::{BTreeMap, BTreeSet};

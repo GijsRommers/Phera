@@ -18,7 +18,7 @@ mod members;
 #[cfg(test)]
 mod tests;
 
-use super::{AnalyzedWorld, CompiledWorldUnit, declarations::ClassSite, type_facts::SEALED};
+use super::{CompiledWorldUnit, declarations::ClassSite, type_facts::SEALED};
 use phera_bytecode::{facts::*, *};
 
 pub use super::type_facts::refine_returns;
@@ -301,20 +301,6 @@ impl NativeFacts {
             .iter()
             .take_while(move |(id, _)| *id == at.function)
             .map(|(_, slot)| *slot)
-    }
-}
-
-impl AnalyzedWorld {
-    /// Public instance dispatch for this class and all its subtypes. Retain
-    /// normal binding (including lazy receivers) and guard the loaded unit.
-    pub fn sealed_method(&self, class: ClassRef, name: &str) -> Option<FunctionRef> {
-        let target = super::hierarchy::instance_method(
-            &self.program_facts,
-            class,
-            &name.to_ascii_lowercase(),
-        )?;
-        self.native.summary(target).ok()?;
-        Some(target)
     }
 }
 
