@@ -9,8 +9,8 @@
 //! the parameter takes a reference. When the prepared call says that it
 //! takes a value (a PHP function's facts, or a described native callee),
 //! the argument is the value the path holds, read as a read of it is: a
-//! declared property through the instruction's property site
-//! (`fast_properties`), an element of an array property
+//! declared property through the instruction's property site or by a name
+//! from a variable (`fast_properties`), an element of an array property
 //! (`fast_property_elements`), an element of a local array, a static
 //! property, a superglobal or an element of one (`fast_globals`), or
 //! `$this`. Then it is sent as `SendValue` sends it (`fast_calls`). A
@@ -101,7 +101,7 @@ impl Machine<'_> {
         if body
             .steps
             .iter()
-            .any(|step| matches!(step, PathStep::Property(_)))
+            .any(|step| matches!(step, PathStep::Property(_) | PathStep::DynamicProperty(_)))
         {
             return self.read_path_fast(position, path, false);
         }
@@ -130,30 +130,37 @@ impl Machine<'_> {
         if !self.takes_reference(&call, index) {
             return Step::Slow;
         }
-        let Some(body) = self
-            .code
-            .function(position.frame.function)
-            .paths
-            .get(path.index())
+        let Some(reference) = self.sent_place_reference(position, path, (call.callee, index))
         else {
             return Step::Slow;
         };
-        if body.steps.is_empty() && !matches!(body.base, PathBase::NamedStaticProperty { .. }) {
-            return Step::Slow;
-        }
-        let Some(reference) = self.reference_at(position, body) else {
-            return Step::Slow;
-        };
-        if !reference
-            .try_deref()
-            .is_ok_and(|value| self.accepts_reference(call.callee, index, &value))
-        {
-            return Step::Slow;
-        }
         self.registers.put(call.base() + index, reference);
         if let Some(call) = self.stack.last_call_mut() {
             call.mark_sent(index, true);
         }
         Step::Done(position.ip)
+    }
+
+    /// The reference to a property or an element that such a send gives
+    /// parameter `index` of `callee`.
+    pub(super) fn sent_place_reference(
+        &mut self,
+        position: Position,
+        path: PathId,
+        (callee, index): (PreparedCallee, usize),
+    ) -> Option<Value> {
+        let body = self
+            .code
+            .function(position.frame.function)
+            .paths
+            .get(path.index())?;
+        if body.steps.is_empty() && !matches!(body.base, PathBase::NamedStaticProperty { .. }) {
+            return None;
+        }
+        let reference = self.reference_at(position, body)?;
+        reference
+            .try_deref()
+            .is_ok_and(|value| self.accepts_reference(callee, index, &value))
+            .then_some(reference)
     }
 }

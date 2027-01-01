@@ -446,6 +446,9 @@ impl Machine<'_> {
             if self.stack.extras(depth - 1).reads_after_isset() {
                 return self.leave_isset::<GUARDED>(frame, caller, (source, destination));
             }
+            if let Some(joined) = self.stack.extras(depth - 1).joined {
+                return self.leave_joined::<GUARDED>(frame, caller, (source, destination), joined);
+            }
             match self.release_magic_extras(depth) {
                 Some(result) => result,
                 None => return Step::Slow,
@@ -534,18 +537,13 @@ impl Machine<'_> {
     /// The side state a frame the loop entered for a magic method holds:
     /// pops the `__get` or `__isset` guard it pushed, and says what the
     /// frame's result becomes. Only once the return can no longer fall
-    /// back to the VM, which would pop the guard again; `None`, with
-    /// nothing changed, for what the VM's return does
-    /// (`Vm::finish_return_value`): join a `__toString` with the text
-    /// beside it. ([`Machine::leave_isset`] has taken the `__isset` that a
-    /// `__get` follows.)
+    /// back to the VM, which would pop the guard again. ([`Machine::leave_isset`]
+    /// has taken the `__isset` that a `__get` follows, and
+    /// [`Machine::leave_joined`] the `__toString` with text beside it.)
     #[cold]
     #[inline(never)]
     fn release_magic_extras(&mut self, depth: usize) -> Option<MagicResult> {
         let extras = self.stack.extras_mut(depth - 1);
-        if extras.joined.is_some() {
-            return None;
-        }
         let result = match extras.isset {
             IssetEntry::Empty | IssetEntry::Coalesce => return None,
             IssetEntry::Isset => MagicResult::Isset,
