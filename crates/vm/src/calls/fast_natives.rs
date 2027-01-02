@@ -336,7 +336,7 @@ impl Machine<'_> {
                 }
                 match entry.handler {
                     NativeFn::Lean(body) => Some(Selected::Body(LeanBody::of(registry, id, body))),
-                    NativeFn::Async(_) => select_lean(registry, id, values),
+                    NativeFn::Async(_) | NativeFn::Sync(_) => select_lean(registry, id, values),
                     _ => None,
                 }
             },

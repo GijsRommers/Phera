@@ -1,8 +1,9 @@
 //! `stream_get_meta_data($stream)['seekable']` reports support for seeking.
 
 use phera_extension_api::{
-    ArrayKey, ConstantValue, Context, FunctionEntry, LocalFuture, NativeError, NativeResult, Param,
-    ParamType, PhpArray, Registry, Value, args, value::to_php_string,
+    ArrayKey, ConstantValue, Context, FunctionEntry, InternedStr, LocalFuture, NativeError,
+    NativeResult, Param, ParamType, PhpArray, Registry, RowShape, Value, args,
+    value::to_php_string,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
@@ -166,7 +167,101 @@ fn get_metadata(arguments: &[Value], name: &str) -> NativeResult {
     with_stream(stream, |stream| Value::from(metadata(stream)))
 }
 
-fn metadata(stream: &Stream) -> PhpArray {
+fn interned_key(name: &'static str) -> ArrayKey {
+    InternedStr::try_intern(name.as_bytes()).map_or_else(|| ArrayKey::str(name), ArrayKey::Interned)
+}
+
+fn static_value(text: &'static str) -> Value {
+    InternedStr::try_intern(text.as_bytes()).map_or_else(|| Value::from(text), Value::InternedStr)
+}
+
+fn common_bytes_value(bytes: &[u8]) -> Value {
+    match bytes {
+        b"w+b" => static_value("w+b"),
+        b"rb" => static_value("rb"),
+        b"a+b" => static_value("a+b"),
+        b"wb" => static_value("wb"),
+        b"r+" => static_value("r+"),
+        b"php://temp" => static_value("php://temp"),
+        b"php://memory" => static_value("php://memory"),
+        b"php://input" => static_value("php://input"),
+        b"php://output" => static_value("php://output"),
+        _ => Value::from(bytes),
+    }
+}
+
+pub(crate) fn metadata(stream: &Stream) -> PhpArray {
+    if !matches!(stream.backing, Backing::Socket(_)) && stream.child_pipe.is_none() {
+        if stream.wrapper == Wrapper::Temp && stream.spill_limit.is_some() {
+            thread_local! {
+                static TEMP_SHAPE: RowShape = RowShape::new([
+                    interned_key("wrapper_type"),
+                    interned_key("stream_type"),
+                    interned_key("mode"),
+                    interned_key("unread_bytes"),
+                    interned_key("seekable"),
+                    interned_key("uri"),
+                ])
+                .expect("temp metadata keys are distinct");
+            }
+            return TEMP_SHAPE.with(|shape| {
+                shape.row(
+                    [
+                        static_value("PHP"),
+                        static_value("TEMP"),
+                        common_bytes_value(&stream.mode),
+                        Value::Int(stream.unread() as i64),
+                        Value::Bool(stream.seekable),
+                        common_bytes_value(&stream.uri),
+                    ]
+                    .into_iter(),
+                )
+            });
+        }
+        let plain = match stream.wrapper {
+            Wrapper::File => Some(("plainfile", "STDIO")),
+            Wrapper::Gzip => Some(("ZLIB", "ZLIB")),
+            Wrapper::Standard => Some(("PHP", "STDIO")),
+            Wrapper::Process => Some(("plainfile", "STDIO")),
+            Wrapper::Memory => Some(("PHP", "MEMORY")),
+            Wrapper::Temp => Some(("PHP", "TEMP")),
+            Wrapper::Input => Some(("PHP", "Input")),
+            Wrapper::Output => Some(("PHP", "Output")),
+            _ => None,
+        };
+        if let Some((wrapper, kind)) = plain {
+            thread_local! {
+                static PLAIN_SHAPE: RowShape = RowShape::new([
+                    interned_key("timed_out"),
+                    interned_key("blocked"),
+                    interned_key("eof"),
+                    interned_key("wrapper_type"),
+                    interned_key("stream_type"),
+                    interned_key("mode"),
+                    interned_key("unread_bytes"),
+                    interned_key("seekable"),
+                    interned_key("uri"),
+                ])
+                .expect("plain metadata keys are distinct");
+            }
+            return PLAIN_SHAPE.with(|shape| {
+                shape.row(
+                    [
+                        Value::Bool(false),
+                        Value::Bool(stream.blocked),
+                        Value::Bool(stream.eof),
+                        static_value(wrapper),
+                        static_value(kind),
+                        common_bytes_value(&stream.mode),
+                        Value::Int(stream.unread() as i64),
+                        Value::Bool(stream.seekable),
+                        common_bytes_value(&stream.uri),
+                    ]
+                    .into_iter(),
+                )
+            });
+        }
+    }
     let mut result = PhpArray::new();
     let mut insert = |key: &str, value| {
         result.insert(ArrayKey::str(key), value);

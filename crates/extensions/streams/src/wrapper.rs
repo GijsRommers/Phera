@@ -303,37 +303,67 @@ async fn open_file(
         .await
 }
 
+/// Open an inline `php://` stream (`memory`, `temp`, `input`, `output`)
+/// without allocating a lowercased copy or touching the blocking pool.
+pub(crate) fn open_php_inline(
+    target: &[u8],
+    mode: &[u8],
+    uri: &[u8],
+    input: &crate::input::RequestInput,
+) -> Option<Stream> {
+    if target.eq_ignore_ascii_case(b"temp") {
+        let mut stream = buffer(Wrapper::Temp, mode, uri);
+        stream.spill_limit = Some(TEMP_DEFAULT);
+        return Some(stream);
+    }
+    if target.eq_ignore_ascii_case(b"memory") {
+        return Some(buffer(Wrapper::Memory, mode, uri));
+    }
+    if target.eq_ignore_ascii_case(b"input") {
+        return Some(Stream::new(
+            Backing::Input(input.open()),
+            Wrapper::Input,
+            b"rb",
+            uri,
+        ));
+    }
+    if target.eq_ignore_ascii_case(b"output") {
+        return Some(Stream::new(Backing::Output, Wrapper::Output, b"wb", uri));
+    }
+    if target.len() > 4 && target[..4].eq_ignore_ascii_case(b"temp") {
+        let mut stream = buffer(Wrapper::Temp, mode, uri);
+        let limit = target
+            .get(4..15)
+            .filter(|prefix| prefix.eq_ignore_ascii_case(b"/maxmemory:"))
+            .and_then(|_| std::str::from_utf8(&target[15..]).ok())
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(TEMP_DEFAULT);
+        stream.spill_limit = Some(limit);
+        return Some(stream);
+    }
+    None
+}
+
 async fn open_php(
     target: &[u8],
     mode: &[u8],
     uri: &[u8],
     input: crate::input::RequestInput,
 ) -> Result<Option<io::Result<Stream>>, NativeError> {
+    if let Some(stream) = open_php_inline(target, mode, uri, &input) {
+        return Ok(Some(Ok(stream)));
+    }
     let target = target.to_ascii_lowercase();
-    let stream = match target.as_slice() {
-        b"memory" => buffer(Wrapper::Memory, mode, uri),
-        b"output" => Stream::new(Backing::Output, Wrapper::Output, b"wb", uri),
-        b"input" => Stream::new(Backing::Input(input.open()), Wrapper::Input, b"rb", uri),
-        name if name.starts_with(b"temp") => {
-            let mut stream = buffer(Wrapper::Temp, mode, uri);
-            let limit = name
-                .strip_prefix(b"temp/maxmemory:")
-                .and_then(|number| std::str::from_utf8(number).ok())
-                .and_then(|number| number.parse().ok())
-                .unwrap_or(TEMP_DEFAULT);
-            stream.spill_limit = Some(limit);
-            stream
-        }
+    match target.as_slice() {
         b"stdin" | b"stdout" | b"stderr" => {
             let mode = mode[..mode.len().min(15)].to_vec();
             let uri = uri.to_vec();
-            return IoPolicy::Blocking
+            IoPolicy::Blocking
                 .run(move || Some(standard(&target, &mode, &uri)))
-                .await;
+                .await
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(Ok(stream)))
+        _ => Ok(None),
+    }
 }
 
 fn buffer(kind: Wrapper, mode: &[u8], uri: &[u8]) -> Stream {
