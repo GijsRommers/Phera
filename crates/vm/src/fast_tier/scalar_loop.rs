@@ -13,7 +13,7 @@
 //! - Exact overflow, division-by-zero, and yield fallback back to `FastVm`
 
 use crate::calls::execution_loop::YIELD_AFTER_STEPS;
-use crate::fast_tier::stack::{Bits, FastScratch, OFFER_AFTER, Offered, Tags};
+use crate::fast_tier::stack::{Bits, FastScratch, OFFER_AFTER, OfferPlace, Offered, Tags};
 use crate::fast_tier::{
     CMP_EQ, CMP_GE, CMP_GT, CMP_IDENT, CMP_LE, CMP_LT, CMP_NE, CMP_NOT_IDENT, FastFunction, FastOp,
     Op, TAG_FLOAT, TAG_HEAP, TAG_INT,
@@ -152,7 +152,7 @@ pub(crate) enum ScalarExit {
     },
 }
 
-/// Runs the loop that the `Op::OfferScalarLoop` at `ip` enters, with `work`
+/// Runs the loop that the `Op::OfferLoop` at `ip` enters, with `work`
 /// done since the last yield. Returns where to go on and the work after it, or
 /// `None` to stop at `ip`: because the work is done, or, after [`OFFER_AFTER`]
 /// rounds, to leave the rest to native code as `scratch.offered`.
@@ -162,8 +162,9 @@ pub(crate) fn offer_scalar_loop(
     ip: usize,
     scratch: &mut FastScratch,
     (t, v): (&mut Tags, &mut Bits),
-    mut work: usize,
+    work: usize,
 ) -> Option<(usize, usize)> {
+    let mut work = scratch.settled(work);
     let index = function.ops[ip].imm as usize;
     let sl = &function.scalar_loops[index];
     let mut budget = YIELD_AFTER_STEPS.saturating_sub(work).max(1);
@@ -178,8 +179,9 @@ pub(crate) fn offer_scalar_loop(
         if offer.due() {
             scratch.offered = Some(Offered {
                 function: function.index,
-                index,
+                place: OfferPlace::Numbers(index),
                 work,
+                at_start: true,
             });
             return None;
         }
@@ -1199,6 +1201,20 @@ fn inline_early_exit(
     }
 }
 
+/// Whether the rounds of a loop do nothing but count to a constant, so that
+/// its kernel has the end without going round.
+pub(crate) fn only_counts(body: &[FastOp], local_count: u8) -> bool {
+    let Some((last, rest)) = body.split_last() else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.iter().all(|op| {
+            (op.op == Op::CallNoop && op.c == 0 || matches!(op.op, Op::Clear | Op::LoadInt))
+                && op.a >= local_count
+        })
+        && matches!(last.op, Op::IncLoopLtImm | Op::IncLoopLeImm)
+}
+
 /// Try to compile an innermost pure-scalar loop `ops[body_start..=end]` (whose
 /// `EnterScalarLoop` header is at `header_ip`, with `ops[end]` branching back to
 /// `back_target`, using FINAL `FastOp` indices!).
@@ -1707,13 +1723,7 @@ pub(crate) fn try_compile_scalar_loop(
     // 3b. Special case: pure counter / dead-noop loop (`simpleucall`,
     // `simpleudcall`, and `simplecall`, whose `strlen("hallo")` the compiler
     // folds into a load of 5 into a temporary nothing reads).
-    if body.len() >= 2
-        && body[..body.len() - 1].iter().all(|op| {
-            (op.op == Op::CallNoop && op.c == 0 && op.a >= local_count)
-                || (matches!(op.op, Op::Clear | Op::LoadInt) && op.a >= local_count)
-        })
-        && matches!(body[body.len() - 1].op, Op::IncLoopLtImm | Op::IncLoopLeImm)
-    {
+    if only_counts(body, local_count) {
         let last = body[body.len() - 1];
         let i_slot = int_slot[last.a as usize];
         let sop = if last.op == Op::IncLoopLtImm {

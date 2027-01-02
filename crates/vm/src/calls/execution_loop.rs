@@ -1800,6 +1800,12 @@ impl<'a> Machine<'a> {
         position: Position,
         arrival: Arrival,
     ) -> Option<crate::fast_tier::FastExit> {
+        #[cfg(all(
+            feature = "runtime-jit",
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let depth = self.stack.depth();
         #[allow(unused_mut)]
         let mut exit = self.run_fast_once(position, arrival)?;
         #[cfg(all(
@@ -1813,13 +1819,21 @@ impl<'a> Machine<'a> {
             .and_then(|stack| stack.scratch.offered.take())
         {
             exit = self.after_offer(exit, offered);
+            // The functions that Tier 2 had called from `position` on are the
+            // VM's now. It goes on with each that is returned to.
+            while let crate::fast_tier::FastExit::Returned(next) = exit
+                && self.stack.depth() >= depth
+                && !self.ids.has_doomed()
+                && let Some(ran) = self.run_fast_once(next, Arrival::Aligning)
+            {
+                exit = ran;
+            }
         }
         Some(exit)
     }
 
-    /// Tier 2 stopped at the start of a loop over numbers that has run for a
-    /// while. Native code goes on with it, and Tier 2 after it, or else Tier 2
-    /// at once.
+    /// Tier 2 stopped for a loop that has run for a while. Native code goes on
+    /// with it, and Tier 2 after it, or else Tier 2 at once.
     #[cfg(all(
         feature = "runtime-jit",
         target_pointer_width = "64",
@@ -1831,6 +1845,8 @@ impl<'a> Machine<'a> {
         offered: crate::fast_tier::stack::Offered,
     ) -> crate::fast_tier::FastExit {
         use crate::fast_tier::FastExit;
+        use crate::fast_tier::offers::WORTH_CALLS;
+        use crate::fast_tier::stack::{OfferPlace, WORTH_OFFERING};
         let FastExit::Deopt { position, .. } = exit else {
             return exit;
         };
@@ -1839,16 +1855,23 @@ impl<'a> Machine<'a> {
             return exit;
         }
         let work = self.work;
-        let native = self.run_native_loop(position, Arrival::Offered);
+        let native = match offered.at_start {
+            true => self.run_native_loop(position, Arrival::Offered),
+            false => None,
+        };
+        let worth = match offered.place {
+            OfferPlace::Numbers(_) => WORTH_OFFERING,
+            OfferPlace::Calls(_) => WORTH_CALLS,
+        };
         let long_enough = match &native {
             None => false,
             Some(FastExit::Deopt {
                 yield_now: false, ..
-            }) => self.work.saturating_sub(work) >= crate::fast_tier::stack::WORTH_OFFERING,
+            }) => self.work.saturating_sub(work) >= worth,
             // It used up the budget.
             Some(_) => true,
         };
-        self.code.offered(offered, long_enough);
+        self.code.offered(offered, native.is_some(), long_enough);
         let next = match native {
             None => position,
             Some(FastExit::Deopt {
@@ -2009,6 +2032,9 @@ impl<'a> Machine<'a> {
         } else {
             run_fast!(&mut **fast_stack)
         };
+        if let Some(shortened) = fast_stack.scratch.shortened.take() {
+            (self.work, fast_stack.scratch.offered) = shortened.settle(&exit, self.work);
+        }
         debug_assert!(
             waiting || !self.ids.holds_released(),
             "Tier 2 leaves every release that runs a destructor to the interpreter"

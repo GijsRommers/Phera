@@ -204,7 +204,22 @@ pub(crate) const OFFER_AFTER: usize = 64;
 ))]
 pub(crate) const WORTH_OFFERING: usize = 96;
 
-/// A loop over numbers that Tier 2 left for native code.
+/// Which loop of a function: its place in `scalar_loops` or in `loop_offers`.
+#[cfg_attr(
+    not(all(
+        feature = "runtime-jit",
+        target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy)]
+pub(crate) enum OfferPlace {
+    Numbers(usize),
+    Calls(usize),
+}
+
+/// A loop that Tier 2 left for native code.
 #[cfg_attr(
     not(all(
         feature = "runtime-jit",
@@ -216,10 +231,12 @@ pub(crate) const WORTH_OFFERING: usize = 96;
 #[derive(Clone, Copy)]
 pub(crate) struct Offered {
     pub(crate) function: crate::code_table::FunctionIndex,
-    /// Its place in the `scalar_loops` of the function.
-    pub(crate) index: usize,
+    pub(crate) place: OfferPlace,
     /// The work done since the last yield.
     pub(crate) work: usize,
+    /// Whether Tier 2 stopped at the start of a round of the loop, and not
+    /// somewhere after it.
+    pub(crate) at_start: bool,
 }
 
 /// Cold scratch buffers shared behind one pointer in `run_fast` so list-loop
@@ -243,11 +260,13 @@ pub(crate) struct FastScratch {
     /// a later write of the same bytes is the same as writing them now (see
     /// `EchoGate::allows`).
     pub(crate) echo_open: bool,
-    /// Whether native code may go on with a loop over numbers that runs for
-    /// longer than [`OFFER_AFTER`] rounds.
+    /// Whether native code may go on with a loop that runs for longer than
+    /// [`OFFER_AFTER`] rounds.
     pub(crate) offers: bool,
-    /// Tier 2 stopped at the start of this one.
+    /// Tier 2 stopped for this one.
     pub(crate) offered: Option<Offered>,
+    /// The time slice ends early, to offer a loop.
+    pub(crate) shortened: Option<crate::fast_tier::offers::Shortened>,
     /// The `foreach` loops that run in the frame Tier 2 is about to enter.
     pub(crate) loops: Vec<Waiting>,
 }
@@ -328,6 +347,7 @@ impl<const DUE: bool> FastStack<DUE> {
                 echo_open: false,
                 offers: false,
                 offered: None,
+                shortened: None,
                 loops: Vec::new(),
             },
         }
