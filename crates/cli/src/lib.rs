@@ -21,13 +21,30 @@ use nix::sys::signal::{SigSet, SigmaskHow};
 use phera_aot::{AotImage, ImageTarget};
 use phera_value::stack;
 
+/// Runtime inputs to the packaged registry fingerprint. The real-time
+/// signal range depends on libc. PCRE can also be linked dynamically.
+/// PHP_BINARY is explicitly excluded from the registry fingerprint.
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn package_platform() -> u64 {
+    u64::from(nix::libc::SIGRTMIN() as u16)
+        | (u64::from(nix::libc::SIGRTMAX() as u16) << 16)
+        | (u64::from(pcre2::is_jit_available()) << 32)
+}
+
 pub fn main() -> ExitCode {
     #[cfg(all(
         target_os = "linux",
         target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    match phera_jit::aot::open_current(phera_runtime::image::runtime_abi_hash) {
+    match phera_jit::aot::open_current(|| {
+        phera_aot::package::embedded_abi(package_platform())
+            .unwrap_or_else(phera_runtime::image::runtime_abi_hash)
+    }) {
         Ok(Some(app)) => return dispatch(Some(&app.image)),
         Ok(None) => {}
         Err(error) => {
