@@ -708,7 +708,6 @@ impl Runtime {
         let eligible = cfg!(unix)
             && !DEBUG
             && form_warning.is_none()
-            && self.image.is_none()
             && self.native_registry.is_none()
             // Without stamps, only an ordinary include can look a path up again.
             && (self.include_policy.validate_timestamps || !self.include_policy.revalidate_path)

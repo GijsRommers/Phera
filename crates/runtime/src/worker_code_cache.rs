@@ -47,10 +47,10 @@ impl WorkerCodeCache {
     pub(crate) fn prefix_stamp(
         &self,
         path: &Path,
-        canonical: &Path,
+        canonical: Option<&Path>,
         id: u32,
         relative: Option<&RelativeInclude>,
-    ) -> Option<crate::cache::FileStamp> {
+    ) -> Option<crate::cache::PrefixStamp> {
         let loaded_id = match relative {
             Some(key) => self.relative.borrow().get(key)?.unit.metadata.as_ref()?.id,
             None => {
@@ -66,7 +66,7 @@ impl WorkerCodeCache {
         if loaded_id != id {
             return None;
         }
-        self.shared.revision_stamp(canonical, id)
+        self.shared.prefix_stamp(path, canonical, id)
     }
 
     pub(crate) fn new(shared: CodeCache) -> Self {

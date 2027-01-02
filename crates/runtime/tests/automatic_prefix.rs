@@ -114,6 +114,97 @@ async fn prefix_edits_invalidate_before_the_next_request() {
     assert_eq!(answer(&worker, root, 3).await, "new");
 }
 
+/// Package the same eight source files as the source-only checkpoint tests.
+fn packaged_site(mode: phera_bytecode::facts::BuildMode) -> (tempfile::TempDir, WebWorker) {
+    use phera_aot::{AotImage, FileFlags, ImageFileEntry, ImageInput, ImageManifest, ImageTarget};
+    use phera_runtime::image::{compile_bytes_for_target, runtime_abi_hash};
+    use std::sync::Arc;
+
+    let (dir, _) = site("echo $config['v'], $_GET['q'];");
+    let root = dir.path().canonicalize().unwrap();
+    let mut files = Vec::new();
+    let mut units = Vec::new();
+    for file in std::fs::read_dir(&root).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let source = std::fs::read(&path).unwrap();
+        let canonical = path.to_str().unwrap();
+        files.push(ImageFileEntry {
+            relative_path: name.to_owned(),
+            canonical_path: canonical.to_owned(),
+            unit_web: Some(units.len() as u32),
+            unit_cli: None,
+            source_len: source.len() as u64,
+            source_hash: phera_aot::blake2b_128(&source),
+            flags: if name == "index.php" {
+                FileFlags::ENTRY
+            } else {
+                FileFlags::NONE
+            },
+        });
+        units.push(Arc::new(
+            compile_bytes_for_target(&source, canonical, ImageTarget::Web).unwrap(),
+        ));
+    }
+    let bytes = phera_aot::encode_image(&ImageInput {
+        runtime_abi_hash: runtime_abi_hash(),
+        manifest: ImageManifest {
+            project_root: root.to_str().unwrap().to_owned(),
+            mode,
+            has_web: true,
+            has_cli: false,
+            allow: vec![],
+            framework: None,
+            entries: vec!["index.php".into()],
+            include_globs: vec![],
+            exclude_globs: vec![],
+            include_dev: false,
+        },
+        files,
+        units,
+        classmap: vec![],
+        program_facts: None,
+        audit: Default::default(),
+    })
+    .unwrap();
+    let image = AotImage::from_bytes(bytes.into(), Some(runtime_abi_hash())).unwrap();
+    let worker = Runtime::new()
+        .with_startup_ini(vec![("opcache.revalidate_freq".into(), "0".into())])
+        .with_image(image)
+        .web_worker(0);
+    (dir, worker)
+}
+
+#[tokio::test]
+async fn hybrid_checkpoint_tracks_edits_deletion_and_restoration() {
+    let (dir, worker) = packaged_site(phera_bytecode::facts::BuildMode::Hybrid);
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("config.php");
+    assert_eq!(answer(&worker, &root, 1).await, "11");
+    drop(checkpoint(&worker, &root));
+    std::fs::write(&config, "<?php $config=['v'=>2];").unwrap();
+    assert_eq!(answer(&worker, &root, 2).await, "22");
+    drop(checkpoint(&worker, &root));
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(answer(&worker, &root, 3).await, "13");
+    drop(checkpoint(&worker, &root));
+    std::fs::write(&config, "<?php $config=['v'=>4];").unwrap();
+    assert_eq!(answer(&worker, &root, 4).await, "44");
+}
+
+#[tokio::test]
+async fn strict_checkpoint_needs_no_source_files() {
+    let (dir, worker) = packaged_site(phera_bytecode::facts::BuildMode::Strict);
+    let root = dir.path().canonicalize().unwrap();
+    for file in std::fs::read_dir(&root).unwrap() {
+        std::fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    assert_eq!(answer(&worker, &root, 1).await, "11");
+    assert_eq!(checkpoint(&worker, &root).included_files().len(), 8);
+    std::fs::write(root.join("config.php"), "<?php $config=['v'=>2];").unwrap();
+    assert_eq!(answer(&worker, &root, 2).await, "12");
+}
+
 /// With `opcache.validate_timestamps=0` an edited file keeps its first code,
 /// but what the script asks the filesystem is still asked in every request.
 #[tokio::test]

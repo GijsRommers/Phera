@@ -45,6 +45,28 @@ pub(crate) struct FileStamp {
     changed: (i64, i64),
 }
 
+/// What must remain true for a checkpoint to use the same code again.
+pub(crate) enum PrefixStamp {
+    File(FileStamp),
+    /// Strict images ignore source edits. A new symlink can still change
+    /// which image entry an absolute path selects.
+    Strict,
+    /// A hybrid image supplied the code because the source was absent.
+    Missing,
+}
+
+impl PrefixStamp {
+    pub(crate) fn unchanged(&self, path: &Path) -> bool {
+        match self {
+            Self::File(stamp) => stamp.unchanged_file(path),
+            Self::Strict | Self::Missing => match path.canonicalize() {
+                Ok(target) => matches!(self, Self::Strict) && target == path,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            },
+        }
+    }
+}
+
 impl FileStamp {
     fn read(path: &Path) -> std::io::Result<Self> {
         Self::from_metadata(path.metadata()?)
@@ -97,9 +119,36 @@ struct ImageUnitMatch<'a> {
 }
 
 impl CodeCache {
+    /// Require the image entry itself to be the observed revision. In
+    /// particular, deleting an edited hybrid source must not freeze the
+    /// compiled edit as if it were the packaged version.
+    pub(crate) fn prefix_stamp(
+        &self,
+        path: &Path,
+        canonical: Option<&Path>,
+        id: u32,
+    ) -> Option<PrefixStamp> {
+        if let Some(stamp) = canonical.and_then(|file| self.revision_stamp(file, id)) {
+            return Some(PrefixStamp::File(stamp));
+        }
+        let image = self.image.as_ref()?;
+        // For a virtual file, the lookup spelling must name the entry
+        // even if a symlink disappears between requests.
+        let entry = image.find_exact_canonical(path)?;
+        let unit = image.load_unit(entry.unit_web?).ok()?;
+        if unit.metadata.as_ref()?.id != id {
+            return None;
+        }
+        if image.mode() == phera_bytecode::facts::BuildMode::Strict {
+            Some(PrefixStamp::Strict)
+        } else {
+            canonical.is_none().then_some(PrefixStamp::Missing)
+        }
+    }
+
     /// Bind a prefix to the stamp from compilation, never a later stat
     /// that could already describe an edit during the first request.
-    pub(crate) fn revision_stamp(&self, path: &Path, id: u32) -> Option<FileStamp> {
+    fn revision_stamp(&self, path: &Path, id: u32) -> Option<FileStamp> {
         let slot = self.units.lock().ok()?.get(path)?.clone();
         let slot = slot.lock().ok()?;
         let revision = slot.as_ref()?;
