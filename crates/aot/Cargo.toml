@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 blake2b_simd.workspace = true
+flate2.workspace = true
+indexmap.workspace = true
 phera-bytecode.workspace = true
 phera-source.workspace = true
 

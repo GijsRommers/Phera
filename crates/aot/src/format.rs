@@ -9,8 +9,9 @@ use crate::opcodes;
 pub const MAGIC: [u8; 8] = *b"\x89PHB\r\n\x1a\n";
 
 /// Wire format version for `.phb` files, raised with every change of the layout.
-/// Version 2 stores the line of each parameter.
-pub const FORMAT_VERSION: u16 = 2;
+/// Version 3 uses compressed units, a length-prefixed string table and
+/// a single image digest covering the section directory and all sections.
+pub const FORMAT_VERSION: u16 = 3;
 
 /// Monotonic revision bumped whenever non-opcode bytecode semantics change.
 /// Native code must agree on temporary slots as well as resume offsets.
@@ -33,7 +34,7 @@ pub const BYTECODE_REVISION: u32 = if phera_bytecode::SPLIT_BUILTIN_FALLBACKS {
 pub const HEADER_LEN: u32 = 64;
 
 /// Fixed section directory entry size in bytes.
-pub const SECTION_ENTRY_LEN: usize = 32;
+pub const SECTION_ENTRY_LEN: usize = 24;
 
 /// Fixed unit directory entry size in bytes inside the `UNITS` section.
 pub const UNIT_ENTRY_LEN: usize = 24;
@@ -120,14 +121,13 @@ pub struct ImageHeader {
     pub section_count: u32,
 }
 
-/// Parsed 32-byte directory entry for one section.
+/// Parsed 24-byte directory entry for one section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SectionEntry {
     pub kind: SectionKind,
     pub flags: u32,
     pub offset: u64,
     pub len: u64,
-    pub check: u64,
 }
 
 /// File-entry flags in the `FILES` section.
@@ -200,6 +200,8 @@ pub struct ImageClassEntry {
 pub struct UnitDirEntry {
     pub rel_offset: u64,
     pub len: u32,
+    /// Zero for verbatim bytecode, otherwise the exact size after inflation.
+    pub unpacked_len: u32,
     pub check: u64,
 }
 
@@ -227,7 +229,7 @@ pub fn header_body_checksum(
     out
 }
 
-/// Computes an 8-byte little-endian BLAKE2b checksum for a section or unit blob.
+/// Computes an 8-byte little-endian BLAKE2b checksum for a stored unit blob.
 pub fn blake2b_64(bytes: &[u8]) -> u64 {
     let hash = blake2b_simd::Params::new().hash_length(8).hash(bytes);
     let mut out = [0u8; 8];

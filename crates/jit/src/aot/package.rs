@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 const SELF: &str = "/proc/self/exe";
 const MAGIC: &[u8; 8] = b"PHERA-AO";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const ARCH: u32 = if cfg!(target_arch = "x86_64") { 1 } else { 2 };
 const FOOTER: usize = 56;
 const ROW: usize = 16 + 2 * super::INPUTS;
@@ -25,7 +25,14 @@ fn footer(image: &[u8], index: &[u8], text: &[u8]) -> [u8; FOOTER] {
     for (i, part) in [image, index, text].into_iter().enumerate() {
         let at = 16 + i * 8;
         footer[at..at + 8].copy_from_slice(&(part.len() as u64).to_le_bytes());
-        checks[i * 16..i * 16 + 16].copy_from_slice(&blake2b_128(part));
+        // The PHB header includes the digest of the complete image.
+        // AotImage verifies that digest before any native code is bound.
+        let covered = if i == 0 {
+            part.get(..phera_aot::HEADER_LEN as usize).unwrap_or(part)
+        } else {
+            part
+        };
+        checks[i * 16..i * 16 + 16].copy_from_slice(&blake2b_128(covered));
     }
     footer[40..].copy_from_slice(&blake2b_128(&checks));
     footer
@@ -105,7 +112,8 @@ pub fn open_current(abi: impl FnOnce() -> [u8; 16]) -> Result<Option<Application
     let total = file.metadata().map_err(|e| e.to_string())?.len();
     let [phb, rows, code] = lengths(&header, total)?;
     let mut data = vec![0; phb + rows + code];
-    file.seek(SeekFrom::Start(total - FOOTER as u64 - data.len() as u64))
+    let image_offset = total - FOOTER as u64 - data.len() as u64;
+    file.seek(SeekFrom::Start(image_offset))
         .and_then(|_| file.read_exact(&mut data))
         .map_err(|e| e.to_string())?;
     let (image, tail) = data.split_at(phb);
@@ -113,7 +121,8 @@ pub fn open_current(abi: impl FnOnce() -> [u8; 16]) -> Result<Option<Application
     if footer(image, index, text) != header {
         return Err("native package version, architecture or checksum mismatch".into());
     }
-    let image = AotImage::from_bytes(Arc::from(image), Some(abi())).map_err(|e| e.to_string())?;
+    let image =
+        AotImage::from_file_region(file, image_offset, image, abi()).map_err(|e| e.to_string())?;
     // The checks above also hold when the code stays unused.
     let (index, text) = match crate::asked_for() {
         Some(false) => Default::default(),

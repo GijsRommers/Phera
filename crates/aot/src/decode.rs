@@ -1,11 +1,13 @@
 //! Safe, lazy `.phb` binary decoder and opened [`AotImage`] reader.
 //!
 //! Index sections (`MANIFEST`, `STRINGS`, `FILES`, `CLASSMAP`, `FACTS`, `AUDIT`,
-//! and the `UNITS` directory) are verified and decoded eagerly on open. Unit
+//! and the `UNITS` directory) are verified on open. Only callers of
+//! `program_facts` materialize the complete analysis tables. Unit
 //! bytecode blobs are read on demand with safe positional file reads
 //! (`FileExt::read_exact_at` on Unix, synchronized `Seek + Read` on non-Unix)
 //! and cached in per-unit [`OnceLock`]s.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -42,22 +44,26 @@ use crate::validate::validate_unit;
 /// Backing byte source for lazy unit reads (100% safe Rust, zero `mmap`).
 enum Backing {
     #[cfg(unix)]
-    File(File),
+    File(File, u64),
     #[cfg(not(unix))]
     File(std::sync::Mutex<File>),
     Bytes(Arc<[u8]>),
+    Buffer(Arc<Vec<u8>>),
     StaticBytes(&'static [u8]),
 }
 
 impl Backing {
-    fn read_exact_at(&self, offset: u64, len: usize) -> Result<Vec<u8>, ImageError> {
+    fn read_exact_at(&self, offset: u64, len: usize) -> Result<Cow<'_, [u8]>, ImageError> {
         let bytes = match self {
             #[cfg(unix)]
-            Self::File(file) => {
+            Self::File(file, base) => {
                 use std::os::unix::fs::FileExt;
+                let offset = base
+                    .checked_add(offset)
+                    .ok_or_else(|| ImageError::Corrupt("image file offset overflow".into()))?;
                 let mut buf = vec![0; len];
                 file.read_exact_at(&mut buf, offset)?;
-                return Ok(buf);
+                return Ok(Cow::Owned(buf));
             }
             #[cfg(not(unix))]
             Self::File(file) => {
@@ -68,9 +74,10 @@ impl Backing {
                 guard.seek(std::io::SeekFrom::Start(offset))?;
                 let mut buf = vec![0; len];
                 guard.read_exact(&mut buf)?;
-                return Ok(buf);
+                return Ok(Cow::Owned(buf));
             }
             Self::Bytes(bytes) => bytes.as_ref(),
+            Self::Buffer(bytes) => bytes.as_slice(),
             Self::StaticBytes(bytes) => bytes,
         };
         let start = usize::try_from(offset)
@@ -81,8 +88,13 @@ impl Backing {
         let slice = bytes
             .get(start..end)
             .ok_or_else(|| ImageError::Corrupt("slice out of bounds".into()))?;
-        Ok(slice.to_vec())
+        Ok(Cow::Borrowed(slice))
     }
+}
+
+struct CheckedFacts {
+    bytes: Box<[u8]>,
+    decoded: OnceLock<Arc<ProgramFacts>>,
 }
 
 /// An opened, integrity-verified `.phb` production image shared across workers.
@@ -98,7 +110,7 @@ pub struct AotImage {
     unit_dir: Box<[UnitDirEntry]>,
     unit_source_hashes: Box<[Option<[u8; 16]>]>,
     unit_cache: Box<[OnceLock<Arc<CompiledUnit>>]>,
-    program_facts: Option<Arc<ProgramFacts>>,
+    program_facts: Option<CheckedFacts>,
     audit: DynamicAudit,
     backing: Backing,
 }
@@ -111,10 +123,34 @@ impl AotImage {
         let mut all = Vec::new();
         file.read_to_end(&mut all)?;
         #[cfg(unix)]
-        let backing = Backing::File(file);
+        let backing = Backing::File(file, 0);
         #[cfg(not(unix))]
         let backing = Backing::File(std::sync::Mutex::new(file));
         Self::from_verified_bytes(&all, backing, expected_abi_hash)
+    }
+
+    /// Verify a package's image in place and keep its executable handle
+    /// for lazy positional reads. Every unit is checked again on first use.
+    #[cfg(unix)]
+    pub fn from_file_region(
+        file: File,
+        offset: u64,
+        bytes: &[u8],
+        expected_abi_hash: [u8; 16],
+    ) -> Result<Arc<Self>, ImageError> {
+        Self::from_verified_bytes(bytes, Backing::File(file, offset), Some(expected_abi_hash))
+    }
+
+    /// Share the encoder's original allocation with the verifier.
+    pub fn from_buffer(
+        bytes: Arc<Vec<u8>>,
+        expected_abi_hash: [u8; 16],
+    ) -> Result<Arc<Self>, ImageError> {
+        Self::from_verified_bytes(
+            &bytes,
+            Backing::Buffer(bytes.clone()),
+            Some(expected_abi_hash),
+        )
     }
 
     /// Opens and verifies a `.phb` image directly from an in-memory buffer.
@@ -173,11 +209,6 @@ impl AotImage {
             let slice = all
                 .get(start..end)
                 .ok_or_else(|| ImageError::Corrupt("section out of file bounds".into()))?;
-            if blake2b_64(slice) != entry.check {
-                return Err(ImageError::SectionChecksumMismatch {
-                    section: kind.name(),
-                });
-            }
             Ok(Some((entry.offset, slice)))
         };
 
@@ -226,9 +257,11 @@ impl AotImage {
         };
         let program_facts = match section_slice(SectionKind::Facts)? {
             Some((_, raw)) => {
-                let mut facts = decode_program_facts(raw, &strings)?;
-                facts.audit = audit.clone();
-                Some(Arc::new(facts))
+                decode_program_facts::<false>(raw, &strings)?;
+                Some(CheckedFacts {
+                    bytes: raw.into(),
+                    decoded: OnceLock::new(),
+                })
             }
             None => None,
         };
@@ -310,7 +343,15 @@ impl AotImage {
     }
 
     pub fn program_facts(&self) -> Option<&Arc<ProgramFacts>> {
-        self.program_facts.as_ref()
+        let checked = self.program_facts.as_ref()?;
+        Some(checked.decoded.get_or_init(|| {
+            // The identical parser has already validated these immutable
+            // bytes and the pool, including the decoded string budget.
+            let mut facts = decode_program_facts::<true>(&checked.bytes, &self.strings)
+                .expect("validated FACTS section");
+            facts.audit = self.audit.clone();
+            Arc::new(facts)
+        }))
     }
 
     pub fn audit(&self) -> &DynamicAudit {
@@ -435,6 +476,11 @@ impl AotImage {
         }
     }
 
+    /// Inspect a previously loaded unit without initiating I/O or decoding.
+    pub fn decoded(&self, unit_id: u32) -> Option<&Arc<CompiledUnit>> {
+        self.unit_cache.get(unit_id as usize)?.get()
+    }
+
     /// Lazily reads, checksums, decodes, validates, and caches unit `unit_id`.
     pub fn load_unit(&self, unit_id: u32) -> Result<Arc<CompiledUnit>, ImageError> {
         let idx = unit_id as usize;
@@ -445,17 +491,7 @@ impl AotImage {
         if let Some(unit) = slot.get() {
             return Ok(unit.clone());
         }
-        let dir = self.unit_dir[idx];
-        let abs_offset = self
-            .units_section_offset
-            .checked_add(dir.rel_offset)
-            .ok_or_else(|| ImageError::Corrupt("unit absolute offset overflow".into()))?;
-        let raw = self.backing.read_exact_at(abs_offset, dir.len as usize)?;
-        if blake2b_64(&raw) != dir.check {
-            return Err(ImageError::UnitChecksumMismatch { unit: unit_id });
-        }
-        let mut unit = decode_unit(&raw, &self.strings)?;
-        validate_unit(&unit)?;
+        let mut unit = self.read_unit(idx)?;
         unit.source_hash = self.unit_source_hashes[idx];
         unit.metadata = Some(Arc::new(UnitMetadata::new(&unit)));
         let arc = Arc::new(unit);
@@ -463,10 +499,34 @@ impl AotImage {
         Ok(slot.get().cloned().unwrap_or(arc))
     }
 
+    fn read_unit(&self, idx: usize) -> Result<CompiledUnit, ImageError> {
+        let dir = self.unit_dir[idx];
+        let abs_offset = self
+            .units_section_offset
+            .checked_add(dir.rel_offset)
+            .ok_or_else(|| ImageError::Corrupt("unit absolute offset overflow".into()))?;
+        let raw = self.backing.read_exact_at(abs_offset, dir.len as usize)?;
+        if blake2b_64(&raw) != dir.check {
+            return Err(ImageError::UnitChecksumMismatch { unit: idx as u32 });
+        }
+        let expanded;
+        let bytes = if dir.unpacked_len == 0 {
+            raw.as_ref()
+        } else {
+            expanded = crate::block::unpack(&raw, dir.unpacked_len as usize)?;
+            &expanded
+        };
+        let unit = decode_unit(bytes, &self.strings)?;
+        validate_unit(&unit)?;
+        Ok(unit)
+    }
+
     /// Eagerly decodes and validates every unit in the image (used by `--verify`).
     pub fn verify_all_units(&self) -> Result<usize, ImageError> {
         for idx in 0..self.unit_dir.len() {
-            let _ = self.load_unit(idx as u32)?;
+            // Verification does not execute units. Drop each one before
+            // decoding the next and leave the runtime cache untouched.
+            self.read_unit(idx)?;
         }
         Ok(self.unit_dir.len())
     }
@@ -734,13 +794,18 @@ fn decode_directory(bytes: &[u8], header: &ImageHeader) -> Result<Vec<SectionEnt
         let flags = cur.u32()?;
         let offset = cur.u64()?;
         let len = cur.u64()?;
-        let check = cur.u64()?;
+        if flags != 0
+            || entries
+                .iter()
+                .any(|entry: &SectionEntry| entry.kind == kind)
+        {
+            return Err(ImageError::Corrupt("invalid or duplicate section".into()));
+        }
         entries.push(SectionEntry {
             kind,
             flags,
             offset,
             len,
-            check,
         });
     }
     Ok(entries)
@@ -846,13 +911,8 @@ fn decode_unit_directory(raw: &[u8]) -> Result<Vec<UnitDirEntry>, ImageError> {
     for _ in 0..count {
         let rel_offset = cur.u64()?;
         let len = cur.u32()?;
-        let reserved = cur.u32()?;
+        let unpacked_len = cur.u32()?;
         let check = cur.u64()?;
-        if reserved != 0 {
-            return Err(ImageError::Corrupt(
-                "non-zero reserved unit directory field".into(),
-            ));
-        }
         let end = rel_offset
             .checked_add(u64::from(len))
             .ok_or_else(|| ImageError::Corrupt("unit blob range overflow".into()))?;
@@ -864,6 +924,7 @@ fn decode_unit_directory(raw: &[u8]) -> Result<Vec<UnitDirEntry>, ImageError> {
         out.push(UnitDirEntry {
             rel_offset,
             len,
+            unpacked_len,
             check,
         });
     }
@@ -1605,99 +1666,106 @@ fn decode_span(cur: &mut Cursor<'_>) -> Result<Span, ImageError> {
     Ok(Span::new(start, end))
 }
 
-fn decode_program_facts(raw: &[u8], pool: &StringPool) -> Result<ProgramFacts, ImageError> {
+// Use the same walk for validation and materialization. A worker that never
+// asks for whole-program facts avoids allocating the nested class tables.
+impl Cursor<'_> {
+    fn facts<const BUILD: bool, T>(
+        &mut self,
+        mut read: impl FnMut(&mut Self) -> Result<T, ImageError>,
+    ) -> Result<Box<[T]>, ImageError> {
+        let count = self.len()?;
+        let mut values = Vec::with_capacity(if BUILD { count.min(4096) } else { 0 });
+        for _ in 0..count {
+            let item = read(self)?;
+            if BUILD {
+                values.push(item);
+            }
+        }
+        Ok(values.into_boxed_slice())
+    }
+
+    fn fact_name<const BUILD: bool>(&mut self, pool: &StringPool) -> Result<Box<str>, ImageError> {
+        let value = pool.get_str(StringId(self.u32()?))?;
+        self.account_bytes(value.len())?;
+        Ok(if BUILD { value.into() } else { Box::default() })
+    }
+}
+
+fn decode_program_facts<const BUILD: bool>(
+    raw: &[u8],
+    pool: &StringPool,
+) -> Result<ProgramFacts, ImageError> {
     let mut cur = Cursor::new(raw);
     let mode = decode_build_mode(cur.u8()?)?;
-    let unit_len = cur.len()?;
-    let mut units = Vec::with_capacity(unit_len.min(4096));
-    for _ in 0..unit_len {
-        units.push(cur.str(pool)?.into_boxed_str());
-    }
-    let cls_len = cur.len()?;
-    let mut classes = Vec::with_capacity(cls_len.min(4096));
-    for _ in 0..cls_len {
-        classes.push(decode_class_layout(&mut cur, pool)?);
-    }
-    let desc_len = cur.len()?;
-    let mut descendants = Vec::with_capacity(desc_len.min(4096));
-    for _ in 0..desc_len {
-        descendants.push(ClassRef(cur.u32()?));
-    }
-    let fn_len = cur.len()?;
-    let mut functions = Vec::with_capacity(fn_len.min(4096));
-    for _ in 0..fn_len {
-        let name = cur.str(pool)?.into_boxed_str();
-        let decl = decode_decl_uniqueness(&mut cur)?;
+    let units = cur.facts::<BUILD, _>(|cur| cur.fact_name::<BUILD>(pool))?;
+    let classes = cur.facts::<BUILD, _>(|cur| decode_class_layout::<BUILD>(cur, pool))?;
+    let descendants = cur.facts::<BUILD, _>(|cur| Ok(ClassRef(cur.u32()?)))?;
+    let functions = cur.facts::<BUILD, _>(|cur| {
+        let name = cur.fact_name::<BUILD>(pool)?;
+        let decl = decode_decl_uniqueness(cur)?;
         let unit = UnitRef(cur.u32()?);
         let function = cur.u32()?;
-        functions.push((name, decl, FunctionRef { unit, function }));
-    }
+        Ok((name, decl, FunctionRef { unit, function }))
+    })?;
     cur.finish("FACTS")?;
     Ok(ProgramFacts {
         mode,
-        units: units.into_boxed_slice(),
-        classes: classes.into_boxed_slice(),
-        descendants: descendants.into_boxed_slice(),
-        functions: functions.into_boxed_slice(),
+        units,
+        classes,
+        descendants,
+        functions,
         audit: DynamicAudit::default(),
     })
 }
 
-fn decode_class_layout(
+fn decode_class_layout<const BUILD: bool>(
     cur: &mut Cursor<'_>,
     pool: &StringPool,
 ) -> Result<AotClassLayout, ImageError> {
-    let name = cur.str(pool)?.into_boxed_str();
+    let name = cur.fact_name::<BUILD>(pool)?;
     let decl = decode_decl_uniqueness(cur)?;
     let kind = decode_class_kind(cur.u8()?)?;
     let parent_raw = cur.u32()?;
     let parent = (parent_raw != u32::MAX).then_some(ClassRef(parent_raw));
-    let anc_len = cur.len()?;
-    let mut ancestors = Vec::with_capacity(anc_len.min(64));
-    for _ in 0..anc_len {
-        ancestors.push(ClassRef(cur.u32()?));
-    }
+    let ancestors = cur.facts::<BUILD, _>(|cur| Ok(ClassRef(cur.u32()?)))?;
     let first_descendant = cur.u32()?;
     let descendants = cur.u32()?;
     let flags = ClassFlags(cur.u16()?);
-    let slot_len = cur.len()?;
-    let mut slots = Vec::with_capacity(slot_len.min(128));
-    for _ in 0..slot_len {
-        let key = cur.pool_bytes(pool)?.into_boxed_slice();
+    let slots = cur.facts::<BUILD, _>(|cur| {
+        let key = pool.get_bytes(StringId(cur.u32()?))?;
+        cur.account_bytes(key.len())?;
         let declaring = ClassRef(cur.u32()?);
         let sflags = PropFlags(cur.u8()?);
         let ty = decode_sound_type(cur)?;
-        slots.push(AotPropSlot {
-            key,
+        Ok(AotPropSlot {
+            key: if BUILD { key.into() } else { Box::default() },
             declaring,
             flags: sflags,
             ty,
-        });
-    }
-    let method_len = cur.len()?;
-    let mut methods = Vec::with_capacity(method_len.min(256));
-    for _ in 0..method_len {
-        let mname = cur.str(pool)?.into_boxed_str();
+        })
+    })?;
+    let methods = cur.facts::<BUILD, _>(|cur| {
+        let mname = cur.fact_name::<BUILD>(pool)?;
         let unit = UnitRef(cur.u32()?);
         let function = cur.u32()?;
         let mflags = MethodFlags(cur.u8()?);
-        methods.push(AotMethod {
+        Ok(AotMethod {
             name: mname,
             function: FunctionRef { unit, function },
             flags: mflags,
-        });
-    }
+        })
+    })?;
     Ok(AotClassLayout {
         name,
         decl,
         kind,
         parent,
-        ancestors: ancestors.into_boxed_slice(),
+        ancestors,
         first_descendant,
         descendants,
         flags,
-        slots: slots.into_boxed_slice(),
-        methods: methods.into_boxed_slice(),
+        slots,
+        methods,
     })
 }
 

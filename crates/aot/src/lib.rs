@@ -3,6 +3,7 @@
 //!
 //! All code in this crate is 100% safe Rust (`#![forbid(unsafe_code)]`).
 
+mod block;
 pub mod decode;
 pub mod encode;
 pub mod error;
@@ -251,6 +252,66 @@ function gen(array $items): \Generator {
         let path = dir.path().join("app.phb");
         write_image(&path, &input).expect("write image");
 
+        let section = |kind: SectionKind| {
+            let row = bytes_a[HEADER_LEN as usize..]
+                .as_chunks::<{ format::SECTION_ENTRY_LEN }>()
+                .0
+                .iter()
+                .find(|row| row[..4] == (kind as u32).to_le_bytes())
+                .unwrap();
+            u64::from_le_bytes(row[8..16].try_into().unwrap()) as usize
+        };
+        // Invalid facts must still fail at open, even if nobody requests them.
+        let mut malformed = bytes_a.clone();
+        malformed[section(SectionKind::Facts)] = 255;
+        let check = header_body_checksum(&malformed[..32], &malformed[48..64], &malformed[64..]);
+        malformed[32..48].copy_from_slice(&check);
+        assert!(matches!(
+            AotImage::from_bytes(malformed.into(), Some(abi)),
+            Err(ImageError::Corrupt(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::FileExt;
+            let mut package = tempfile::tempfile().unwrap();
+            let prefix = b"executable";
+            package.write_all(prefix).unwrap();
+            package.write_all(&bytes_a).unwrap();
+            let open = || {
+                AotImage::from_file_region(
+                    package.try_clone().unwrap(),
+                    prefix.len() as u64,
+                    &bytes_a,
+                    abi,
+                )
+                .unwrap()
+            };
+            let image = open();
+            assert_eq!(image.verify_all_units().unwrap(), 1);
+            assert!(image.decoded(0).is_none());
+            let first = image.load_unit(0).unwrap();
+            assert!(Arc::ptr_eq(&first, image.decoded(0).unwrap()));
+            assert!(image.decoded(1).is_none());
+
+            // The body digest was valid at open. The first read must
+            // still detect a subsequent change to a stored unit.
+            let fresh = open();
+            let units = section(SectionKind::Units);
+            let entry = &bytes_a[units + 4..];
+            let blob = units + u64::from_le_bytes(entry[..8].try_into().unwrap()) as usize;
+            assert_ne!(&entry[12..16], &[0; 4], "expected compressed unit");
+            package
+                .write_all_at(&[bytes_a[blob] ^ 1], (prefix.len() + blob) as u64)
+                .unwrap();
+            assert!(matches!(
+                fresh.load_unit(0),
+                Err(ImageError::UnitChecksumMismatch { unit: 0 })
+            ));
+            assert!(Arc::ptr_eq(&first, &image.load_unit(0).unwrap()));
+        }
+
         let opened = AotImage::open(&path, Some(abi)).expect("open image");
         assert_eq!(opened.mode(), BuildMode::Strict);
         assert!(!opened.allows_eval());
@@ -258,10 +319,11 @@ function gen(array $items): \Generator {
         assert_eq!(opened.unit_count(), 1);
         assert_eq!(opened.manifest(), &input.manifest);
         assert_eq!(opened.audit(), &input.audit);
-        assert_eq!(
-            opened.program_facts().expect("program facts").audit,
-            input.audit
-        );
+        let mut expected = input.program_facts.clone().unwrap();
+        expected.audit = input.audit.clone();
+        let facts = opened.program_facts().expect("program facts");
+        assert_eq!(facts.as_ref(), &expected);
+        assert!(Arc::ptr_eq(facts, opened.program_facts().unwrap()));
         // No cross-target fallback: Web-only image returns None for Cli target.
         assert!(
             opened

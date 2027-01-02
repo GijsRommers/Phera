@@ -79,22 +79,21 @@ pub fn encode_image(input: &ImageInput) -> Result<Vec<u8>, ImageError> {
         .and_then(|n| n.checked_add(body_payload_len))
         .ok_or_else(|| ImageError::Encode("image file length overflow".into()))?;
 
-    let mut body = Vec::with_capacity(dir_len + body_payload_len);
+    let mut body = Vec::with_capacity(total_len);
+    body.resize(HEADER_LEN as usize, 0);
     let mut cursor = u64::from(HEADER_LEN) + dir_len as u64;
     for (kind, data) in &sections {
         let len = data.len() as u64;
-        let check = blake2b_64(data);
         write_u32(&mut body, *kind as u32);
         write_u32(&mut body, 0);
         write_u64(&mut body, cursor);
         write_u64(&mut body, len);
-        write_u64(&mut body, check);
         cursor = cursor
             .checked_add(len)
             .ok_or_else(|| ImageError::Encode("section offset overflow".into()))?;
     }
-    for (_, data) in &sections {
-        body.extend_from_slice(data);
+    for (_, data) in sections {
+        body.extend_from_slice(&data);
     }
 
     let mut flags = ImageFlags::NONE;
@@ -131,15 +130,12 @@ pub fn encode_image(input: &ImageInput) -> Result<Vec<u8>, ImageError> {
     write_u32(&mut header_after, 0);
     debug_assert_eq!(header_after.len(), 16);
 
-    let body_checksum = header_body_checksum(&header_before, &header_after, &body);
-
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(&header_before);
-    out.extend_from_slice(&body_checksum);
-    out.extend_from_slice(&header_after);
-    debug_assert_eq!(out.len(), HEADER_LEN as usize);
-    out.extend_from_slice(&body);
-    Ok(out)
+    let body_checksum =
+        header_body_checksum(&header_before, &header_after, &body[HEADER_LEN as usize..]);
+    body[..32].copy_from_slice(&header_before);
+    body[32..48].copy_from_slice(&body_checksum);
+    body[48..HEADER_LEN as usize].copy_from_slice(&header_after);
+    Ok(body)
 }
 
 /// Atomically writes already-encoded `.phb` bytes to `path` (creating parent
@@ -243,39 +239,29 @@ fn encode_units(
     units: &[Arc<CompiledUnit>],
     strings: &mut StringPoolBuilder,
 ) -> Result<Vec<u8>, ImageError> {
-    let mut blobs = Vec::with_capacity(units.len());
-    for unit in units {
-        blobs.push(encode_unit(unit, strings)?);
-    }
-    let dir_bytes = 4usize
-        .checked_add(
-            blobs
-                .len()
-                .checked_mul(UNIT_ENTRY_LEN)
-                .ok_or_else(|| ImageError::Encode("unit directory overflow".into()))?,
-        )
-        .ok_or_else(|| ImageError::Encode("unit directory header overflow".into()))?;
-    let payload_bytes: usize = blobs
-        .iter()
-        .try_fold(0usize, |acc, b| acc.checked_add(b.len()))
-        .ok_or_else(|| ImageError::Encode("unit payload overflow".into()))?;
-    let mut out = Vec::with_capacity(dir_bytes + payload_bytes);
-    write_len(&mut out, blobs.len())?;
-    let mut rel_offset = dir_bytes as u64;
-    for blob in &blobs {
-        let len = u32::try_from(blob.len())
+    let dir_bytes = units
+        .len()
+        .checked_mul(UNIT_ENTRY_LEN)
+        .and_then(|n| n.checked_add(4))
+        .ok_or_else(|| ImageError::Encode("unit directory overflow".into()))?;
+    let mut out = Vec::with_capacity(dir_bytes);
+    write_len(&mut out, units.len())?;
+    out.resize(dir_bytes, 0);
+    let mut encoder = crate::block::Encoder::default();
+    for (index, unit) in units.iter().enumerate() {
+        let raw = encode_unit(unit, strings)?;
+        let raw_len = u32::try_from(raw.len())
             .map_err(|_| ImageError::Encode("unit blob exceeds 4 GiB".into()))?;
-        let check = blake2b_64(blob);
-        write_u64(&mut out, rel_offset);
-        write_u32(&mut out, len);
-        write_u32(&mut out, 0);
-        write_u64(&mut out, check);
-        rel_offset = rel_offset
-            .checked_add(u64::from(len))
-            .ok_or_else(|| ImageError::Encode("unit offset overflow".into()))?;
-    }
-    for blob in &blobs {
-        out.extend_from_slice(blob);
+        let stored = encoder.pack(&raw)?;
+        let unpacked_len = if stored.len() < raw.len() { raw_len } else { 0 };
+        let offset = out.len() as u64;
+        let at = 4 + index * UNIT_ENTRY_LEN;
+        let row = &mut out[at..at + UNIT_ENTRY_LEN];
+        row[..8].copy_from_slice(&offset.to_le_bytes());
+        row[8..12].copy_from_slice(&(stored.len() as u32).to_le_bytes());
+        row[12..16].copy_from_slice(&unpacked_len.to_le_bytes());
+        row[16..].copy_from_slice(&blake2b_64(stored).to_le_bytes());
+        out.extend_from_slice(stored);
     }
     Ok(out)
 }
