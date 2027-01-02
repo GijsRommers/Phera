@@ -3051,6 +3051,8 @@ name = "phera-aot"
 version = "0.1.0"
 dependencies = [
  "blake2b_simd",
+ "flate2",
+ "indexmap",
  "phera-bytecode",
  "phera-compiler",
  "phera-source",

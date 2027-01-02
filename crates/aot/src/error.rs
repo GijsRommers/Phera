@@ -16,9 +16,6 @@ pub enum ImageError {
         expected: [u8; 16],
     },
     ChecksumMismatch,
-    SectionChecksumMismatch {
-        section: &'static str,
-    },
     UnitChecksumMismatch {
         unit: u32,
     },
@@ -47,10 +44,6 @@ impl fmt::Display for ImageError {
             Self::ChecksumMismatch => write!(
                 f,
                 "Phera AOT image failed BLAKE2b integrity check (corrupted or truncated file)"
-            ),
-            Self::SectionChecksumMismatch { section } => write!(
-                f,
-                "Phera AOT image section `{section}` failed checksum verification"
             ),
             Self::UnitChecksumMismatch { unit } => write!(
                 f,

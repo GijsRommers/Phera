@@ -448,11 +448,11 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
         analyzed,
         cli_analyzed,
     )?;
-    let bytes = encode_image(&input).map_err(|error| error.to_string())?;
+    let bytes = Arc::new(encode_image(&input).map_err(|error| error.to_string())?);
 
     // Verify in-memory BEFORE atomically replacing any existing image on disk.
     if options.verify {
-        let reopened = AotImage::from_bytes(bytes.clone().into(), Some(input.runtime_abi_hash))
+        let reopened = AotImage::from_buffer(bytes.clone(), input.runtime_abi_hash)
             .map_err(|error| format!("verification failed: {error}"))?;
         reopened
             .verify_project_root(&project_root)
