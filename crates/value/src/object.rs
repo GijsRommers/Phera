@@ -107,14 +107,12 @@ pub fn class_display_name(name: &str) -> &str {
 
 /// A PHP object. Cloning the surrounding `Shared<Object>` shares the instance;
 /// every variable holding the object sees the same properties.
+///
+/// The first cache line has what a property read starts with: the counts,
+/// the class and the first declared property. The fields are dropped
+/// in this order.
+#[repr(C)]
 pub struct Object {
-    pub id: u32,
-    /// The graph has had no structural writes since the snapshot copy.
-    /// Numeric slot updates are checked at checkout, off the write path.
-    pub(crate) intact: Cell<bool>,
-    /// The copy of an object of a snapshot, made for one of its forks (see
-    /// `crate::fork`): not an object the request made.
-    pub(crate) of_snapshot: bool,
     pub class: Rc<dyn ClassHandle>,
     /// Reached only through the methods below, so the representation can
     /// change (to slots indexed by declaration order, for example) without
@@ -128,17 +126,22 @@ pub struct Object {
     pub(crate) properties: RefCell<Properties>,
     /// Native state for built-in classes (closures, PDO handles, ...).
     pub native: RefCell<Option<Box<dyn Any>>>,
-    /// Whether `__destruct` still has to run; see `crate::destruction`.
-    pub(crate) destruction: Cell<Destruction>,
     /// Values `WeakMap`s keep for this object; see `crate::attachments`.
     pub(crate) attachments: crate::attachments::Attachments,
-    /// The pool the id goes back to when the object is freed. Moved, not
-    /// copied, into the object that waits for its destructor, so the id
-    /// stays taken until that object is really gone. `None` for an object
-    /// made without a pool. Declared after the fields that hold values:
-    /// fields are dropped in order, and the id goes back last (see
-    /// [`PoolHold`]).
-    pub(crate) pool: Option<PoolHold>,
+    /// Fields that every object has and code reads as the object's own.
+    /// Declared last: the id goes back when it is dropped.
+    pub(crate) identity: Identity,
+}
+
+const _: () = assert!(crate::Shared::<Object>::allocation_size() == 128);
+
+impl std::ops::Deref for Object {
+    type Target = Identity;
+
+    #[inline(always)]
+    fn deref(&self) -> &Identity {
+        &self.identity
+    }
 }
 
 /// Fast-path result of reading a single declared property slot directly.
@@ -160,15 +163,11 @@ impl Object {
     pub fn new(id: u32, class: Rc<dyn ClassHandle>) -> Self {
         let properties = Properties::for_class(&*class);
         Object {
-            id,
             class,
             properties: RefCell::new(properties),
             native: RefCell::new(None),
-            intact: Cell::new(false),
-            of_snapshot: false,
-            destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
-            pool: None,
+            identity: Identity::new(None, id),
         }
     }
 
@@ -212,19 +211,11 @@ impl Object {
         properties: Properties,
     ) -> Self {
         Object {
-            id,
             class,
             properties: RefCell::new(properties),
             native: RefCell::new(None),
-            intact: Cell::new(false),
-            of_snapshot: false,
-            destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
-            pool: Some(PoolHold {
-                pool: ids.clone(),
-                id,
-                incarnated: false,
-            }),
+            identity: Identity::new(Some(ids.clone()), id),
         }
     }
 
@@ -345,7 +336,8 @@ impl Object {
     /// other ones, no destructor, no native state and nothing in a `WeakMap`.
     pub fn is_only_properties(&self) -> bool {
         self.destruction.get() == Destruction::Never
-            && self.pool.as_ref().is_some_and(|hold| !hold.incarnated)
+            && self.pool.is_some()
+            && !self.incarnated
             && !self.has_attachments()
             && self
                 .native
@@ -741,8 +733,8 @@ impl ObjectIds {
     }
 }
 
-/// An object's hold on its request's id pool; the last field of
-/// [`Object`].
+/// An object's id and its hold on its request's id pool, with the few flags
+/// that fit beside them; the last field of [`Object`].
 ///
 /// PHP frees what an object holds before it gives back the object's id, so
 /// the outer object's id is the next to be reused:
@@ -754,38 +746,54 @@ impl ObjectIds {
 /// ```
 ///
 /// Rust drops an object's fields in order: the values first (whatever they
-/// free gives back its own id in between), and this hold last, which gives
-/// the object's id back. The hold carries the id itself, so freeing an
-/// object costs one return of an id and nothing else.
+/// free gives back its own id in between), and this one last, which gives
+/// the object's id back.
 #[derive(Debug)]
-pub(crate) struct PoolHold {
-    pub(crate) pool: Rc<ObjectIds>,
-    pub(crate) id: u32,
+pub struct Identity {
+    /// The pool the id goes back to when the object is freed. Moved, not
+    /// copied, into the object that waits for its destructor, so the id
+    /// stays taken until that object is really gone. `None` for an object
+    /// made without a pool.
+    pub(crate) pool: Option<Rc<ObjectIds>>,
+    pub id: u32,
     /// The object took over another's contents for its destructor (see
     /// `crate::weak_object`).
     pub(crate) incarnated: bool,
+    /// The copy of an object of a snapshot, made for one of its forks (see
+    /// `crate::fork`): not an object the request made.
+    pub(crate) of_snapshot: bool,
+    /// The graph has had no structural writes since the snapshot copy.
+    /// Numeric slot updates are checked at checkout, off the write path.
+    pub(crate) intact: Cell<bool>,
+    /// Whether `__destruct` still has to run; see `crate::destruction`.
+    pub(crate) destruction: Cell<Destruction>,
 }
 
-impl std::ops::Deref for PoolHold {
-    type Target = Rc<ObjectIds>;
-
-    fn deref(&self) -> &Rc<ObjectIds> {
-        &self.pool
+impl Identity {
+    #[inline(always)]
+    pub(crate) fn new(pool: Option<Rc<ObjectIds>>, id: u32) -> Self {
+        Self {
+            pool,
+            id,
+            incarnated: false,
+            of_snapshot: false,
+            intact: Cell::new(false),
+            destruction: Cell::new(Destruction::Never),
+        }
     }
 }
 
-impl Drop for PoolHold {
+impl Drop for Identity {
     #[inline]
     fn drop(&mut self) {
+        let Some(pool) = &self.pool else { return };
         // What the object held that has a destructor is still queued: the
         // id comes free after it (see `crate::destruction::DeferredId`).
-        if self.pool.doomed.holds_released() {
-            self.pool
-                .doomed
-                .defer_id(&self.pool, self.id, self.incarnated);
+        if pool.doomed.holds_released() {
+            pool.doomed.defer_id(pool, self.id, self.incarnated);
             return;
         }
-        self.pool.give_back(self.id, self.incarnated);
+        pool.give_back(self.id, self.incarnated);
     }
 }
 

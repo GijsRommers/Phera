@@ -116,56 +116,57 @@ impl PhpArray {
         }
     }
 
-    pub(crate) fn release_entries(mut values: impl Iterator<Item = Value>) {
+    /// Walk the storage directly. Holes, scalars and shared objects need
+    /// neither a work list nor an iterator over each individual slot.
+    pub(crate) fn release_entries(mut values: impl Iterator<Item = Option<Value>>) {
         let mut work = Vec::new();
-        while let Some(value) = values.next() {
-            match value {
-                Value::Null
-                | Value::Boolean(_)
-                | Value::Int(_)
-                | Value::Double(_)
-                | Value::InternedStr(_) => {}
-                Value::String(string) => drop(string),
-                // Most objects have another owner or hold nothing that has
-                // to be released before them, so they need no work list.
-                Value::Object(owner) if !owner.waits_for_releases() && goes_at_once(&owner) => {
-                    drop(owner);
+        while let Some(entry) = values.next() {
+            let nested = match entry {
+                None
+                | Some(
+                    Value::Null
+                    | Value::Boolean(_)
+                    | Value::Int(_)
+                    | Value::Double(_)
+                    | Value::InternedStr(_)
+                    | Value::String(_),
+                ) => continue,
+                // Pending destructors must still see later elements alive.
+                // Otherwise count and release a shared handle in one step.
+                Some(Value::Object(owner)) if !owner.waits_for_releases() => {
+                    let Err(owner) = Shared::release_unless_last(owner) else {
+                        continue;
+                    };
+                    Value::Object(owner)
                 }
-                nested => {
-                    let mut stopped = Self::release_value(nested, &mut work);
-                    if stopped.is_none() && !work.is_empty() {
-                        stopped = Self::drain_values(&mut work);
-                    }
-                    if let Some(pool) = stopped {
-                        let mut rest: Vec<Value> = Vec::new();
-                        push_owners(&mut rest, values);
-                        rest.reverse();
-                        rest.append(&mut work);
-                        return pool.release_later(rest);
-                    }
-                }
+                Some(nested) => nested,
+            };
+            if let Some(pool) = Self::release_nested(nested, &mut work) {
+                let mut rest: Vec<Value> = Vec::new();
+                push_owners(&mut rest, values.flatten());
+                rest.reverse();
+                rest.append(&mut work);
+                return pool.release_later(rest);
             }
         }
+    }
+
+    // Keep the recursive cases out of each monomorphization of the slot walk.
+    #[inline(never)]
+    fn release_nested(value: Value, work: &mut Vec<Value>) -> Option<Rc<ObjectIds>> {
+        Self::release_value(value, work).or_else(|| Self::drain_values(work))
     }
 
     // Keep the iterative walker and its work list off the stack of small drops.
     #[inline(never)]
     fn release_storage(&mut self) {
         match std::mem::take(&mut self.storage) {
-            Storage::List(values) => Self::release_entries(values.into_iter().flatten()),
+            Storage::List(values) => Self::release_entries(values.into_iter()),
             Storage::Map(map) => {
-                Self::release_entries(map.entries.into_iter().filter_map(|entry| entry.value))
+                Self::release_entries(map.entries.into_iter().map(|entry| entry.value))
             }
         }
     }
-}
-
-/// Whether dropping this handle runs no destructor of the object itself and
-/// frees no other values that could: it has another owner, or holds none.
-#[inline]
-fn goes_at_once(owner: &Shared<Object>) -> bool {
-    Shared::strong_count(owner) > 1
-        || owner.destruction() != Destruction::Due && owner.holds_no_owners()
 }
 
 /// Pushes the values that can own others or run code when freed (arrays,

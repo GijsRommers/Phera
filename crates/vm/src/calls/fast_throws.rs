@@ -146,34 +146,32 @@ impl Machine<'_> {
         {
             return None;
         }
-        let mut properties = template.clone();
         // The active frame's IP is local to the interpreter until it exits.
         let mut current = self.frame_view(position.frame);
         current.frame.set_ip(position.ip);
-        if depth == 1 {
+        let deferred: Option<(usize, Box<dyn phera_value::DeferredProperty>)> = if depth == 1 {
             // The empty trace is already in the template at top level.
             if current.function_id().is_some()
-                || !matches!(properties.slot(5), Some(Value::Array(a)) if a.is_empty())
+                || !matches!(template.slot(5), Some(Value::Array(a)) if a.is_empty())
             {
                 return None;
             }
+            None
         } else {
             let redact = class
                 .hooks
                 .as_ref()
                 .is_some_and(|hooks| hooks.redact_trace_arguments);
             let trace = DeferredTrace::for_constructor(current, self.stack, arguments, redact)?;
-            // Deferring first also detaches the shared slots for file and line.
-            if !properties.defer_slot(5, trace) {
-                return None;
+            Some((5, trace))
+        };
+        template.clone_with_updates(deferred, |slots| {
+            slots[3] = Some(current.cache().trace_file(current.unit()));
+            slots[4] = Some(Value::Int(current.line() as i64));
+            if let Some(message) = message {
+                slots[0] = Some(message.duplicate());
             }
-        }
-        properties.set_slot(3, current.cache().trace_file(current.unit()))?;
-        properties.set_slot(4, Value::Int(current.line() as i64))?;
-        if let Some(message) = message {
-            properties.set_slot(0, message.duplicate())?;
-        }
-        Some(properties)
+        })
     }
 
     #[inline(never)]

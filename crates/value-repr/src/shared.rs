@@ -73,6 +73,22 @@ impl<F: Family, T: Payload<F>> Shared<F, T> {
         this.header().strong.get() as usize
     }
 
+    /// Release this owner if the payload stays alive. Return the final
+    /// owner intact so the caller can arrange non-recursive teardown.
+    #[inline]
+    pub fn release_unless_last(this: Self) -> Result<(), Self> {
+        let strong = &this.header().strong;
+        let count = strong.get();
+        if count == 1 {
+            return Err(this);
+        }
+        strong.set(count - 1);
+        // This consumes exactly this handle's count (I3). At least one
+        // owner remains and no callback can intervene.
+        mem::forget(this);
+        Ok(())
+    }
+
     /// Number of external weak observers.
     pub fn weak_count(this: &Self) -> usize {
         (this.header().weak.get() - 1) as usize

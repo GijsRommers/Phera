@@ -71,10 +71,10 @@ impl PropertyLayout {
     }
 }
 
-/// Up to four declared properties live inline inside `Properties` so small
-/// objects (DTOs, counters, enums, iterators, proxies) need no second heap
-/// allocation for their slot slice.
-const INLINE_SLOTS: usize = 4;
+/// One or two values fit next to the class and counts. Keep the four-value
+/// constructor interface so the VM can still transfer promoted arguments
+/// without copying their default values first.
+const INLINE_SLOTS: usize = 2;
 
 /// A declared property whose representation is built on its first PHP-visible read.
 pub trait DeferredProperty {
@@ -88,30 +88,33 @@ pub trait DeferredProperty {
     fn release(self: Box<Self>, work: &mut Vec<Value>);
 }
 
-#[derive(Default)]
+/// The first value's unused discriminants distinguish a pair from the
+/// smaller variants. One and Pair encode the exact length even without
+/// a layout. Only objects with both declared and dynamic properties need
+/// space for a second table alongside their slots.
+#[derive(Clone, Default)]
 enum PropertySlots {
     #[default]
     Empty,
-    Inline {
-        len: u8,
-        values: [Option<Value>; INLINE_SLOTS],
-    },
+    One([Option<Value>; 1]),
+    Pair([Option<Value>; INLINE_SLOTS]),
     Heap(HeapSlots),
+    Others(Shared<PhpArray>),
+    Both(Box<(PropertySlots, Shared<PhpArray>)>),
 }
 
 enum HeapSlots {
-    /// A writable slab, allocated directly on the first write to a template.
     Owned(Box<[Option<Value>]>),
-    /// Default slabs and snapshot forks share slots until a write needs its own.
     Shared {
         slots: Rc<[Option<Value>]>,
-        /// All values can be shared across snapshot forks.
         leaf: bool,
     },
-    Deferred {
-        slots: Box<[Option<Value>]>,
-        deferred: Option<DeferredSlot>,
-    },
+    Deferred(Box<DeferredSlots>),
+}
+
+struct DeferredSlots {
+    slots: Box<[Option<Value>]>,
+    deferred: Option<DeferredSlot>,
 }
 
 struct DeferredSlot {
@@ -127,7 +130,8 @@ impl Clone for HeapSlots {
                 slots: slots.clone(),
                 leaf: *leaf,
             },
-            Self::Deferred { slots, deferred } => {
+            Self::Deferred(state) => {
+                let DeferredSlots { slots, deferred } = &**state;
                 let mut slots = slots.clone();
                 if let Some(deferred) = deferred {
                     slots[deferred.index] = deferred.property.value().clone();
@@ -142,7 +146,8 @@ impl HeapSlots {
     #[inline]
     fn as_slice(&self) -> &[Option<Value>] {
         match self {
-            Self::Owned(slots) | Self::Deferred { slots, .. } => slots,
+            Self::Owned(slots) => slots,
+            Self::Deferred(state) => &state.slots,
             Self::Shared { slots, .. } => slots,
         }
     }
@@ -152,7 +157,8 @@ impl HeapSlots {
         match self {
             Self::Owned(slots) => slots,
             shared @ Self::Shared { .. } => shared.detach(),
-            Self::Deferred { slots, deferred } => {
+            Self::Deferred(state) => {
+                let DeferredSlots { slots, deferred } = &mut **state;
                 if deferred
                     .as_ref()
                     .is_some_and(|entry| slot.is_none_or(|slot| slot == entry.index))
@@ -170,11 +176,11 @@ impl HeapSlots {
     #[cold]
     #[inline(never)]
     fn entry_mut_unless_deferred(&mut self, slot: usize) -> Option<&mut Option<Value>> {
-        if let Self::Deferred {
-            deferred: Some(entry),
-            ..
-        } = self
-            && entry.index == slot
+        if let Self::Deferred(state) = self
+            && state
+                .deferred
+                .as_ref()
+                .is_some_and(|entry| entry.index == slot)
         {
             return None;
         }
@@ -189,120 +195,178 @@ impl HeapSlots {
         }
         match self {
             Self::Owned(slots) => slots,
-            Self::Shared { .. } | Self::Deferred { .. } => {
+            Self::Shared { .. } | Self::Deferred(_) => {
                 unreachable!("shared property slots detach to owned storage")
             }
         }
     }
 }
 
-impl Clone for PropertySlots {
-    #[inline]
-    fn clone(&self) -> Self {
-        match self {
-            Self::Empty => Self::Empty,
-            Self::Inline { len, values } => {
-                let mut out = [const { None }; INLINE_SLOTS];
-                let count = usize::from(*len).min(INLINE_SLOTS);
-                for i in 0..count {
-                    out[i] = match &values[i] {
-                        None => None,
-                        Some(Value::Int(n)) => Some(Value::Int(*n)),
-                        Some(Value::Double(f)) => Some(Value::Float(f.get())),
-                        Some(Value::Boolean(b)) => Some(Value::Bool(b.get())),
-                        Some(Value::Null) => Some(Value::Null),
-                        Some(other) => Some(other.clone()),
-                    };
-                }
-                Self::Inline {
-                    len: *len,
-                    values: out,
-                }
-            }
-            Self::Heap(slots) => Self::Heap(slots.clone()),
-        }
-    }
-}
-
-const _: () = assert!(std::mem::size_of::<PropertySlots>() <= 72);
+const _: () = assert!(size_of::<PropertySlots>() == 32);
 
 impl PropertySlots {
     #[inline]
     fn from_len(len: usize) -> Self {
-        if len == 0 {
-            Self::Empty
-        } else if len <= INLINE_SLOTS {
-            Self::Inline {
-                len: len as u8,
-                values: [const { None }; INLINE_SLOTS],
-            }
-        } else {
-            Self::Heap(HeapSlots::Owned(vec![None; len].into_boxed_slice()))
+        match len {
+            0 => Self::Empty,
+            1 => Self::One([None]),
+            2 => Self::Pair([None, None]),
+            _ => Self::Heap(HeapSlots::Owned(vec![None; len].into_boxed_slice())),
         }
     }
 
     fn from_boxed(slots: Box<[Option<Value>]>) -> Self {
-        if slots.is_empty() {
-            Self::Empty
-        } else if slots.len() <= INLINE_SLOTS {
-            let len = slots.len() as u8;
-            let mut values = [const { None }; INLINE_SLOTS];
-            for (dst, src) in values.iter_mut().zip(slots.into_vec()) {
-                *dst = src;
-            }
-            Self::Inline { len, values }
-        } else {
-            Self::Heap(HeapSlots::Shared {
+        match slots.len() {
+            0 => Self::Empty,
+            1 => Self::One(*Box::<[_; 1]>::try_from(slots).unwrap()),
+            2 => Self::Pair(*Box::<[_; 2]>::try_from(slots).unwrap()),
+            _ => Self::Heap(HeapSlots::Shared {
                 slots: Rc::from(slots),
                 leaf: false,
-            })
+            }),
+        }
+    }
+
+    #[inline]
+    fn promoted(len: u8, values: [Option<Value>; 4]) -> Self {
+        match len {
+            0 => Self::Empty,
+            1 => {
+                let [a, ..] = values;
+                Self::One([a])
+            }
+            2 => {
+                let [a, b, ..] = values;
+                Self::Pair([a, b])
+            }
+            _ => Self::Heap(HeapSlots::Owned(
+                values.into_iter().take(usize::from(len)).collect(),
+            )),
+        }
+    }
+
+    /// Those of the declared properties alone.
+    #[inline(always)]
+    fn declared(&self) -> &Self {
+        match self {
+            Self::Both(both) => &both.0,
+            slots => slots,
+        }
+    }
+
+    #[inline(always)]
+    fn declared_mut(&mut self) -> &mut Self {
+        match self {
+            Self::Both(both) => &mut both.0,
+            slots => slots,
+        }
+    }
+
+    #[inline(always)]
+    fn others(&self) -> Option<&Shared<PhpArray>> {
+        match self {
+            Self::Others(others) => Some(others),
+            Self::Both(both) => Some(&both.1),
+            Self::Empty | Self::One(_) | Self::Pair(_) | Self::Heap(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    fn others_mut(&mut self) -> Option<&mut Shared<PhpArray>> {
+        match self {
+            Self::Others(others) => Some(others),
+            Self::Both(both) => Some(&mut both.1),
+            Self::Empty | Self::One(_) | Self::Pair(_) | Self::Heap(_) => None,
+        }
+    }
+
+    /// Replaces the properties that the class does not declare.
+    fn set_others(&mut self, others: Option<Shared<PhpArray>>) {
+        drop(self.take_others());
+        if let Some(others) = others {
+            *self = match std::mem::take(self) {
+                Self::Empty => Self::Others(others),
+                declared => Self::Both(Box::new((declared, others))),
+            };
+        }
+    }
+
+    #[inline(always)]
+    fn take_others(&mut self) -> Option<Shared<PhpArray>> {
+        if !matches!(self, Self::Others(_) | Self::Both(_)) {
+            return None;
+        }
+        self.detach_others()
+    }
+
+    #[inline(never)]
+    fn detach_others(&mut self) -> Option<Shared<PhpArray>> {
+        match std::mem::take(self) {
+            Self::Others(others) => Some(others),
+            Self::Both(both) => {
+                let (declared, others) = *both;
+                *self = declared;
+                Some(others)
+            }
+            declared => {
+                *self = declared;
+                None
+            }
         }
     }
 
     #[inline]
     fn stored(&self) -> &[Option<Value>] {
-        match self {
-            Self::Empty => &[],
-            Self::Inline { len, values } => &values[..usize::from(*len)],
+        match self.declared() {
+            Self::One(values) => values,
+            Self::Pair(values) => values,
             Self::Heap(slots) => slots.as_slice(),
+            _ => &[],
+        }
+    }
+
+    fn deferred(&self) -> Option<&DeferredSlot> {
+        match self.declared() {
+            Self::Heap(HeapSlots::Deferred(state)) => state.deferred.as_ref(),
+            _ => None,
         }
     }
 
     fn entries(&self) -> impl Iterator<Item = &Option<Value>> {
-        let (first, deferred, rest) = match self {
-            Self::Heap(HeapSlots::Deferred {
-                slots,
-                deferred: Some(DeferredSlot { index, property }),
-            }) => (
+        let slots = self.stored();
+        let (first, deferred, rest) = match self.deferred() {
+            Some(DeferredSlot { index, property }) => (
                 &slots[..*index],
                 Some(property.value()),
                 &slots[*index + 1..],
             ),
-            _ => (self.stored(), None, &[][..]),
+            None => (slots, None, &[][..]),
         };
         first.iter().chain(deferred).chain(rest)
     }
 
     #[inline(always)]
     fn as_mut_slice(&mut self, slot: Option<usize>) -> &mut [Option<Value>] {
-        match self {
-            Self::Empty => &mut [],
-            Self::Inline { len, values } => &mut values[..usize::from(*len)],
+        match self.declared_mut() {
+            Self::One(values) => values,
+            Self::Pair(values) => values,
             Self::Heap(slots) => slots.as_mut_slice(slot),
+            _ => &mut [],
         }
     }
 
     #[inline]
     fn heap_bytes(&self) -> usize {
         match self {
-            Self::Empty | Self::Inline { .. } => 0,
-            Self::Heap(HeapSlots::Owned(slots) | HeapSlots::Deferred { slots, .. }) => {
-                std::mem::size_of_val(slots.as_ref())
+            Self::Both(both) => std::mem::size_of_val(&**both) + both.0.heap_bytes(),
+            Self::Heap(HeapSlots::Owned(slots)) => std::mem::size_of_val(slots.as_ref()),
+            Self::Heap(HeapSlots::Deferred(state)) => {
+                size_of::<DeferredSlots>() + std::mem::size_of_val(state.slots.as_ref())
             }
             Self::Heap(HeapSlots::Shared { slots, .. }) if Rc::strong_count(slots) == 1 => {
                 std::mem::size_of_val(slots.as_ref())
             }
-            Self::Heap(HeapSlots::Shared { .. }) => 0,
+            _ => 0,
         }
     }
 }
@@ -322,9 +386,12 @@ fn take_deferred_slots(
     work: &mut Vec<Value>,
 ) {
     let (before, tail) = slots.split_at_mut(index);
-    push_owners(work, tail[1..].iter_mut().rev().filter_map(Option::take));
+    // Leave scalars and strings in place for slice drop. Only owners need
+    // to move onto the work stack around the deferred property's owners.
+    let owner = |slot: &mut Option<Value>| slot.take_if(|value| !is_inert(value));
+    work.extend(tail[1..].iter_mut().rev().filter_map(owner));
     property.release(work);
-    push_owners(work, before.iter_mut().rev().filter_map(Option::take));
+    work.extend(before.iter_mut().rev().filter_map(owner));
 }
 
 /// What a declared slot held that a fast numeric setter can change.
@@ -363,16 +430,12 @@ impl NumberValue {
     }
 }
 
-/// The properties of one object.
+/// The properties of one object. Keep the first slot beside the borrow flag.
 #[derive(Clone, Default)]
+#[repr(C)]
 pub struct Properties {
-    /// The class's layout; `None` for a class without declared properties.
-    layout: Option<Rc<PropertyLayout>>,
-    /// One per key of the layout (inline for up to four declared properties).
     slots: PropertySlots,
-    /// Properties the class does not declare, in insertion order; shared
-    /// copy-on-write across clones and leaf snapshot forks.
-    others: Option<Shared<PhpArray>>,
+    layout: Option<Rc<PropertyLayout>>,
 }
 
 impl Properties {
@@ -381,14 +444,12 @@ impl Properties {
     pub fn with_layout(layout: Rc<PropertyLayout>, slots: Box<[Option<Value>]>) -> Self {
         debug_assert_eq!(layout.len(), slots.len());
         Self {
-            layout: Some(layout),
             slots: PropertySlots::from_boxed(slots),
-            others: None,
+            layout: Some(layout),
         }
     }
 
-    /// Construct inline declared properties directly (zero template clone) for
-    /// small classes whose constructor initializes every slot.
+    /// A constructor supplied every slot. Move its arguments once.
     #[inline(always)]
     pub fn from_inline_slots(
         layout: Option<Rc<PropertyLayout>>,
@@ -396,75 +457,78 @@ impl Properties {
         values: [Option<Value>; 4],
     ) -> Self {
         Self {
+            slots: PropertySlots::promoted(len, values),
             layout,
-            slots: PropertySlots::Inline { len, values },
-            others: None,
         }
     }
 
-    /// Clear all stored property values (dropping any held values immediately
-    /// and iteratively if recursive) while keeping the class `layout` and
-    /// inline slot shape intact for same-class shell reuse.
+    /// Keep writable storage when the VM recycles a small object.
     #[inline]
     pub fn clear_values_keep_layout(&mut self) -> bool {
-        self.others = None;
+        drop(self.slots.take_others());
         match &mut self.slots {
-            PropertySlots::Empty => true,
-            PropertySlots::Inline { len, values } => {
-                let count = usize::from(*len).min(INLINE_SLOTS);
-                if values[..count].iter().any(may_recurse_on_drop) {
-                    drop_inline_recursive(values, count);
-                } else {
-                    for slot in &mut values[..count] {
-                        *slot = None;
-                    }
-                }
-                true
+            PropertySlots::Empty => {}
+            PropertySlots::One(values) => clear_slots(values),
+            PropertySlots::Pair(values) => clear_slots(values),
+            PropertySlots::Heap(HeapSlots::Owned(values)) if values.len() <= 4 => {
+                clear_slots(values)
             }
-            PropertySlots::Heap(_) => false,
+            _ => return false,
         }
+        true
     }
 
-    /// Populate an already-cleared same-class `Properties` from its class
-    /// template without cloning `layout`.
+    /// Copy the class template into a cleared shell of the same class.
     #[inline]
     pub fn copy_template_values(&mut self, template: &Properties) -> bool {
-        self.others = None;
-        match (&mut self.slots, &template.slots) {
-            (PropertySlots::Empty, PropertySlots::Empty) => true,
-            (
-                PropertySlots::Inline {
-                    len: dst_len,
-                    values: dst,
-                },
-                PropertySlots::Inline {
-                    len: src_len,
-                    values: src,
-                },
-            ) if *dst_len == *src_len => {
-                let count = usize::from(*src_len).min(INLINE_SLOTS);
-                for i in 0..count {
-                    dst[i] = match &src[i] {
-                        None => None,
-                        Some(Value::Int(n)) => Some(Value::Int(*n)),
-                        Some(Value::Double(f)) => Some(Value::Float(f.get())),
-                        Some(Value::Boolean(b)) => Some(Value::Bool(b.get())),
-                        Some(Value::Null) => Some(Value::Null),
-                        Some(other) => Some(other.clone()),
-                    };
-                }
-                true
-            }
-            _ => false,
+        drop(self.slots.take_others());
+        let target: &mut [_] = match &mut self.slots {
+            PropertySlots::Empty => return matches!(template.slots, PropertySlots::Empty),
+            PropertySlots::One(values) => values,
+            PropertySlots::Pair(values) => values,
+            PropertySlots::Heap(HeapSlots::Owned(values)) if values.len() <= 4 => values,
+            _ => return false,
+        };
+        let source = template.slots.stored();
+        if target.len() != source.len() || !template.has_plain_slots() {
+            return false;
         }
+        target.clone_from_slice(source);
+        true
     }
 
-    /// Overwrite every inline slot of a cleared same-class `Properties`.
+    /// Transfer all promoted arguments into a recycled object.
     #[inline(always)]
     pub fn set_inline_values(&mut self, len: u8, values: [Option<Value>; 4]) -> bool {
-        self.others = None;
-        self.slots = PropertySlots::Inline { len, values };
+        // The class and shape are normally unchanged. Replace the values
+        // directly, without dropping and reconstructing the storage enum.
+        match (&mut self.slots, len) {
+            (PropertySlots::Pair(target), 2) => {
+                let [a, b, ..] = values;
+                *target = [a, b];
+            }
+            (PropertySlots::One(target), 1) => {
+                let [a, ..] = values;
+                *target = [a];
+            }
+            _ => self.replace_promoted(len, values),
+        }
         true
+    }
+
+    #[inline(never)]
+    fn replace_promoted(&mut self, len: u8, values: [Option<Value>; 4]) {
+        drop(self.slots.take_others());
+        if let PropertySlots::Heap(HeapSlots::Owned(target)) = &mut self.slots
+            && target.len() == usize::from(len)
+            && target.len() <= values.len()
+        {
+            for (dst, src) in target.iter_mut().zip(values) {
+                *dst = src;
+            }
+        } else {
+            self.slots = PropertySlots::promoted(len, values);
+        }
     }
 
     /// No properties yet, for an object of `class`: an empty slot for each
@@ -474,9 +538,8 @@ impl Properties {
             Some(layout) => {
                 let slots = PropertySlots::from_len(layout.len());
                 Self {
-                    layout: Some(layout),
                     slots,
-                    others: None,
+                    layout: Some(layout),
                 }
             }
             None => Self::default(),
@@ -486,9 +549,8 @@ impl Properties {
     /// Properties of a class without a layout: all of them by key.
     pub fn from_array(others: PhpArray) -> Self {
         Self {
+            slots: PropertySlots::Others(Shared::new(others)),
             layout: None,
-            slots: PropertySlots::Empty,
-            others: Some(Shared::new(others)),
         }
     }
 
@@ -502,7 +564,11 @@ impl Properties {
     }
 
     fn others_or_new(&mut self) -> &mut PhpArray {
-        Shared::make_mut(self.others.get_or_insert_with(Shared::default))
+        if self.slots.others().is_none() {
+            self.slots.set_others(Some(Shared::default()));
+        }
+        let others = self.slots.others_mut();
+        Shared::make_mut(others.expect("the others were just made"))
     }
 
     // ----- By slot number -------------------------------------------------
@@ -510,10 +576,7 @@ impl Properties {
     /// The value in slot `slot`, if it has one.
     #[inline(always)]
     pub fn slot(&self, slot: usize) -> Option<&Value> {
-        if let PropertySlots::Heap(HeapSlots::Deferred {
-            deferred: Some(entry),
-            ..
-        }) = &self.slots
+        if let Some(entry) = self.slots.deferred()
             && entry.index == slot
         {
             return entry.property.value().as_ref();
@@ -521,57 +584,48 @@ impl Properties {
         self.slots.stored().get(slot)?.as_ref()
     }
 
-    /// What slot `slot` is built from, if it was deferred
-    /// ([`Properties::defer_slot`]) and not written since.
+    /// What slot `slot` is built from, if still deferred.
     pub fn deferred(&self, slot: usize) -> Option<&dyn std::any::Any> {
-        match &self.slots {
-            PropertySlots::Heap(HeapSlots::Deferred {
-                deferred: Some(entry),
-                ..
-            }) if entry.index == slot => Some(entry.property.as_any()),
-            _ => None,
-        }
+        self.slots
+            .deferred()
+            .filter(|entry| entry.index == slot)
+            .map(|entry| entry.property.as_any())
     }
 
-    /// A declared slot that can be read directly. A deferred slot must be
-    /// read through `slot`, outside interpreter fast paths.
+    /// A declared slot that can be read directly, without materialization.
     #[inline(always)]
     pub fn slot_entry_fast(&self, slot: usize) -> Option<&Option<Value>> {
         match &self.slots {
-            PropertySlots::Inline { len, values } => {
-                if slot < usize::from(*len) {
-                    values.get(slot)
-                } else {
-                    None
-                }
-            }
-            PropertySlots::Heap(HeapSlots::Owned(slots)) => slots.get(slot),
+            PropertySlots::Pair(values) => values.get(slot),
+            PropertySlots::One(values) => values.get(slot),
+            PropertySlots::Heap(HeapSlots::Owned(values)) => values.get(slot),
             PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => slots.get(slot),
-            PropertySlots::Heap(HeapSlots::Deferred { slots, deferred }) => {
-                if deferred.as_ref().is_some_and(|entry| entry.index == slot) {
-                    None
-                } else {
-                    slots.get(slot)
-                }
-            }
-            PropertySlots::Empty => None,
+            PropertySlots::Empty | PropertySlots::Others(_) => None,
+            _ => self.slot_entry_slow(slot),
         }
+    }
+
+    #[inline(never)]
+    fn slot_entry_slow(&self, slot: usize) -> Option<&Option<Value>> {
+        if self
+            .slots
+            .deferred()
+            .is_some_and(|entry| entry.index == slot)
+        {
+            return None;
+        }
+        self.slots.stored().get(slot)
     }
 
     /// Mutable access to a declared slot that needs no materialization.
     #[inline(always)]
     pub fn slot_entry_mut_fast(&mut self, slot: usize) -> Option<&mut Option<Value>> {
-        match &mut self.slots {
-            PropertySlots::Inline { len, values } => {
-                if slot < usize::from(*len) {
-                    values.get_mut(slot)
-                } else {
-                    None
-                }
-            }
-            PropertySlots::Heap(HeapSlots::Owned(slots)) => slots.get_mut(slot),
+        match self.slots.declared_mut() {
+            PropertySlots::Pair(values) => values.get_mut(slot),
+            PropertySlots::One(values) => values.get_mut(slot),
+            PropertySlots::Heap(HeapSlots::Owned(values)) => values.get_mut(slot),
             PropertySlots::Heap(slots) => slots.entry_mut_unless_deferred(slot),
-            PropertySlots::Empty => None,
+            _ => None,
         }
     }
 
@@ -603,33 +657,61 @@ impl Properties {
         self.slots.as_mut_slice(Some(slot)).get_mut(slot)?.take()
     }
 
+    /// Initialize an instance from a class template in one writable copy.
+    /// The caller can set several slots and defer one without detaching the
+    /// template or checking for a deferred property on every write.
+    /// Returns `None` for layouts other than a plain, shared template or
+    /// if the property to be deferred is missing.
+    #[inline]
+    pub fn clone_with_updates(
+        &self,
+        deferred: Option<(usize, Box<dyn DeferredProperty>)>,
+        initialize: impl FnOnce(&mut [Option<Value>]),
+    ) -> Option<Self> {
+        let PropertySlots::Heap(HeapSlots::Shared { slots, .. }) = &self.slots else {
+            return None;
+        };
+        let mut slots: Box<[_]> = Box::from(slots.as_ref());
+        initialize(&mut slots);
+        let storage = match deferred {
+            Some((index, property)) => {
+                slots.get(index)?.as_ref()?;
+                HeapSlots::Deferred(Box::new(DeferredSlots {
+                    slots,
+                    deferred: Some(DeferredSlot { index, property }),
+                }))
+            }
+            None => HeapSlots::Owned(slots),
+        };
+        Some(Self {
+            slots: PropertySlots::Heap(storage),
+            layout: self.layout.clone(),
+        })
+    }
+
     /// Defer a single initialized heap slot. The original slot stays present
     /// for property counts and declaration order until the trace is read.
     pub fn defer_slot(&mut self, slot: usize, property: Box<dyn DeferredProperty>) -> bool {
-        let PropertySlots::Heap(slots) = &mut self.slots else {
+        let PropertySlots::Heap(slots) = self.slots.declared_mut() else {
             return false;
         };
-        if matches!(
-            slots,
-            HeapSlots::Deferred {
-                deferred: Some(_),
-                ..
-            }
-        ) || slots.as_slice().get(slot).is_none_or(Option::is_none)
+        if matches!(slots, HeapSlots::Deferred(state) if state.deferred.is_some())
+            || slots.as_slice().get(slot).is_none_or(Option::is_none)
         {
             return false;
         }
         let storage = match std::mem::replace(slots, HeapSlots::Owned(Box::default())) {
-            HeapSlots::Owned(slots) | HeapSlots::Deferred { slots, .. } => slots,
+            HeapSlots::Owned(slots) => slots,
+            HeapSlots::Deferred(state) => state.slots,
             HeapSlots::Shared { slots, .. } => Box::from(slots.as_ref()),
         };
-        *slots = HeapSlots::Deferred {
+        *slots = HeapSlots::Deferred(Box::new(DeferredSlots {
             slots: storage,
             deferred: Some(DeferredSlot {
                 index: slot,
                 property,
             }),
-        };
+        }));
         true
     }
 
@@ -649,7 +731,7 @@ impl Properties {
     pub fn get_at(&self, key: &ArrayKey, hint: Option<usize>) -> Option<&Value> {
         match self.slot_for(key, hint) {
             Some(slot) => self.slot(slot),
-            None => self.others.as_deref()?.get(key),
+            None => self.others()?.get(key),
         }
     }
 
@@ -700,8 +782,7 @@ impl Properties {
     }
 
     pub fn len(&self) -> usize {
-        self.slots.stored().iter().flatten().count()
-            + self.others.as_deref().map_or(0, PhpArray::len)
+        self.slots.stored().iter().flatten().count() + self.others().map_or(0, PhpArray::len)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -715,30 +796,28 @@ impl Properties {
         keys.iter()
             .zip(self.slots.entries())
             .filter_map(|(key, value)| Some((key.clone(), value.as_ref()?)))
-            .chain(self.others.as_deref().into_iter().flat_map(PhpArray::iter))
+            .chain(self.others().into_iter().flat_map(PhpArray::iter))
     }
 
     /// Whether a property holds a PHP reference.
     pub fn holds_reference(&self) -> bool {
-        let others = self.others.as_deref();
+        let others = self.others();
         self.slots.entries().flatten().any(Value::is_reference)
             || others.is_some_and(|others| others.values().any(Value::is_reference))
     }
 
     /// The values in PHP's order.
     pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.slots.entries().flatten().chain(
-            self.others
-                .as_deref()
-                .into_iter()
-                .flat_map(PhpArray::values),
-        )
+        self.slots
+            .entries()
+            .flatten()
+            .chain(self.others().into_iter().flat_map(PhpArray::values))
     }
 
     /// The memory the properties hold beyond the object itself.
     pub fn heap_bytes(&self) -> usize {
         self.slots.heap_bytes()
-            + self.others.as_ref().map_or(0, |others| {
+            + self.others_rc().map_or(0, |others| {
                 if Shared::strong_count(others) == 1 {
                     std::mem::size_of::<PhpArray>() + others.heap_bytes()
                 } else {
@@ -782,7 +861,7 @@ impl Properties {
 
     fn array_of(&self, integer_names: bool) -> PhpArray {
         if self.layout.is_none() {
-            let others = self.others.as_deref().cloned().unwrap_or_default();
+            let others = self.others().cloned().unwrap_or_default();
             return if integer_names {
                 Self::with_integer_names(others)
             } else {
@@ -791,7 +870,7 @@ impl Properties {
         }
         // A declared key and an undeclared one never coincide, so the keys
         // are distinct and the array is built in one go, at its size.
-        let capacity = self.slots.stored().len() + self.others.as_deref().map_or(0, PhpArray::len);
+        let capacity = self.slots.stored().len() + self.others().map_or(0, PhpArray::len);
         let array = PhpArray::build_distinct(capacity, |entries| {
             if let Some(layout) = &self.layout {
                 for (key, slot) in layout.keys().iter().zip(self.slots.entries()) {
@@ -800,13 +879,13 @@ impl Properties {
                     }
                 }
             }
-            if let Some(others) = self.others.as_deref() {
+            if let Some(others) = self.others() {
                 for (key, value) in others.iter() {
                     entries.push(key, copy_element(value));
                 }
             }
         });
-        match self.others {
+        match self.others() {
             Some(_) if integer_names => Self::with_integer_names(array),
             _ => array,
         }
@@ -846,12 +925,12 @@ impl Properties {
 
     /// The properties that are not declared, in insertion order, if any.
     pub fn others(&self) -> Option<&PhpArray> {
-        self.others.as_deref()
+        self.slots.others().map(|others| &**others)
     }
 
     /// The same, writable.
     pub fn others_mut(&mut self) -> Option<&mut PhpArray> {
-        self.others.as_mut().map(Shared::make_mut)
+        self.slots.others_mut().map(Shared::make_mut)
     }
 
     /// The undeclared property `key`, a string, and its position among the
@@ -859,18 +938,18 @@ impl Properties {
     /// first.
     #[inline(always)]
     pub fn other_near(&self, key: &ArrayKey, near: usize) -> Option<(usize, &Value)> {
-        self.others.as_deref()?.get_near(key, near)
+        self.others()?.get_near(key, near)
     }
 
     /// [`Properties::other_near`], to write the value.
     #[inline(always)]
     pub fn other_near_mut(&mut self, key: &ArrayKey, near: usize) -> Option<(usize, &mut Value)> {
-        Shared::make_mut(self.others.as_mut()?).get_near_mut(key, near)
+        Shared::make_mut(self.slots.others_mut()?).get_near_mut(key, near)
     }
 
     /// The table of the properties that are not declared.
     pub(crate) fn others_rc(&self) -> Option<&Shared<PhpArray>> {
-        self.others.as_ref()
+        self.slots.others()
     }
 
     /// The declared properties that have a value, with their slots.
@@ -884,7 +963,10 @@ impl Properties {
 
     /// Whether every value is there to be read, with none deferred.
     pub(crate) fn has_plain_slots(&self) -> bool {
-        !matches!(self.slots, PropertySlots::Heap(HeapSlots::Deferred { .. }))
+        !matches!(
+            self.slots.declared(),
+            PropertySlots::Heap(HeapSlots::Deferred(_))
+        )
     }
 
     /// The declared slots that a fast numeric setter can change.
@@ -910,52 +992,22 @@ impl Properties {
     /// and general writes invalidate `Object::intact`.
     #[inline]
     pub(crate) fn has_numbers(&self, numbers: &[Number]) -> bool {
-        match &self.slots {
-            PropertySlots::Inline { len, values } => {
-                let values = &values[..usize::from(*len)];
-                numbers.iter().all(|number| {
-                    values
-                        .get(number.slot as usize)
-                        .is_some_and(|value| number.value.is(value))
-                })
-            }
+        match self.slots.declared() {
             PropertySlots::Heap(copy) => matches!(copy, HeapSlots::Shared { .. }),
-            PropertySlots::Empty => numbers.is_empty(),
+            slots => numbers.iter().all(|number| {
+                slots
+                    .stored()
+                    .get(number.slot as usize)
+                    .is_some_and(|value| number.value.is(value))
+            }),
         }
     }
 
-    /// One-pass fork copy of an object's properties: shares leaf heap
-    /// slabs and leaf dynamic `others` arrays in O(1) via `Shared::clone`, and
-    /// maps non-leaf slots directly without cloning-then-overwriting.
+    /// One-pass fork copy, sharing leaf slabs until the first write.
     pub(crate) fn fork_with(&self, fork: &mut crate::Fork<'_>) -> Self {
-        let slots = match &self.slots {
-            PropertySlots::Empty => PropertySlots::Empty,
-            PropertySlots::Inline { len, values } => {
-                let count = usize::from(*len);
-                let mut out = [const { None }; INLINE_SLOTS];
-                let mut leaf = true;
-                let mut counted = false;
-                for (dst, src) in out[..count].iter_mut().zip(&values[..count]) {
-                    if let Some(value) = src {
-                        *dst = Some(fork.value(value));
-                        leaf &= fork.is_trivially_shared(value);
-                        counted |= matches!(value, Value::Array(_) | Value::String(_));
-                    }
-                }
-                // Freeze pure payloads once. Subsequent requests share this
-                // slab until a write. Plain numeric slots stay inline.
-                if leaf && counted {
-                    PropertySlots::Heap(HeapSlots::Shared {
-                        slots: Rc::from_iter(out.into_iter().take(count)),
-                        leaf: true,
-                    })
-                } else {
-                    PropertySlots::Inline {
-                        len: *len,
-                        values: out,
-                    }
-                }
-            }
+        let mut slots = match self.slots.declared() {
+            PropertySlots::One(values) => fork_inline(values, fork, PropertySlots::One),
+            PropertySlots::Pair(values) => fork_inline(values, fork, PropertySlots::Pair),
             PropertySlots::Heap(HeapSlots::Shared { slots, leaf: true }) => {
                 PropertySlots::Heap(HeapSlots::Shared {
                     slots: slots.clone(),
@@ -990,12 +1042,14 @@ impl Properties {
                     leaf: is_leaf,
                 })
             }
+            _ => PropertySlots::Empty,
         };
-        let others = self.others.as_ref().map(|others| fork.array(others));
+        if let Some(others) = self.others_rc() {
+            slots.set_others(Some(fork.array(others)));
+        }
         Self {
-            layout: self.layout.clone(),
             slots,
-            others,
+            layout: self.layout.clone(),
         }
     }
 
@@ -1009,20 +1063,23 @@ impl Properties {
     /// take the general path for this object.
     pub fn replace_all(&mut self, array: PhpArray) {
         let Some(layout) = self.layout.clone() else {
-            self.others = (!array.is_empty()).then(|| Shared::new(array));
+            let others = (!array.is_empty()).then(|| Shared::new(array));
+            self.slots.set_others(others);
             return;
         };
         if !in_layout_order(&layout, &array) {
             self.layout = None;
-            self.slots = PropertySlots::Empty;
-            self.others = (!array.is_empty()).then(|| Shared::new(array));
+            self.slots = match array.is_empty() {
+                true => PropertySlots::Empty,
+                false => PropertySlots::Others(Shared::new(array)),
+            };
             return;
         }
         self.slots
             .as_mut_slice(None)
             .iter_mut()
             .for_each(|slot| *slot = None);
-        self.others = None;
+        drop(self.slots.take_others());
         for (key, value) in array.iter() {
             match layout
                 .slot(&key)
@@ -1040,7 +1097,7 @@ impl Properties {
     /// that could hold more of them.
     #[inline]
     pub(crate) fn holds_no_owners(&self) -> bool {
-        self.others.is_none()
+        self.others_rc().is_none()
             && self
                 .made_slots()
                 .is_some_and(|slots| !slots.iter().any(may_recurse_on_drop))
@@ -1054,21 +1111,17 @@ impl Properties {
         self.made_slots()
             .is_some_and(|slots| slots.iter().flatten().all(is_inert))
             && self
-                .others
-                .as_ref()
+                .others()
                 .is_none_or(|others| others.len() <= MANY && others.values().all(is_inert))
     }
 
     /// The declared slots, unless one still has to be made.
     #[inline]
     fn made_slots(&self) -> Option<&[Option<Value>]> {
-        Some(match &self.slots {
-            PropertySlots::Empty => &[],
-            PropertySlots::Inline { len, values } => &values[..usize::from(*len).min(INLINE_SLOTS)],
-            PropertySlots::Heap(HeapSlots::Owned(slots)) => slots,
-            PropertySlots::Heap(HeapSlots::Deferred { .. }) => return None,
-            PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => slots,
-        })
+        match self.slots.declared() {
+            PropertySlots::Heap(HeapSlots::Deferred(_)) => None,
+            declared => Some(declared.stored()),
+        }
     }
 
     /// Moves every value out, for a release that must not recurse. They go
@@ -1079,25 +1132,23 @@ impl Properties {
     /// can own others or run code go to `work`; scalars and strings are
     /// freed here.
     pub(crate) fn take_values(mut self, work: &mut Vec<Value>) {
+        let others = self.slots.take_others();
         match std::mem::take(&mut self.slots) {
-            PropertySlots::Empty => {}
-            PropertySlots::Inline { len, values } => {
-                push_owners(
-                    work,
-                    values.into_iter().take(usize::from(len)).rev().flatten(),
-                );
-            }
+            PropertySlots::Empty | PropertySlots::Both(_) | PropertySlots::Others(_) => {}
+            PropertySlots::One(slots) => push_owners(work, slots.into_iter().flatten()),
+            PropertySlots::Pair(slots) => push_owners(work, slots.into_iter().rev().flatten()),
             PropertySlots::Heap(HeapSlots::Owned(slots)) => {
                 push_owners(work, slots.into_vec().into_iter().rev().flatten());
             }
-            PropertySlots::Heap(HeapSlots::Deferred {
-                mut slots,
-                deferred,
-            }) => {
+            PropertySlots::Heap(HeapSlots::Deferred(state)) => {
+                let DeferredSlots {
+                    mut slots,
+                    deferred,
+                } = *state;
                 if let Some(deferred) = deferred {
                     take_deferred_slots(&mut slots, deferred, work);
                 } else {
-                    push_owners(work, slots.into_vec().into_iter().rev().flatten());
+                    push_owners(work, slots.into_iter().rev().flatten());
                 }
             }
             PropertySlots::Heap(HeapSlots::Shared { mut slots, .. }) => {
@@ -1106,7 +1157,7 @@ impl Properties {
                 }
             }
         }
-        if let Some(others) = self.others.take()
+        if let Some(others) = others
             && let Ok(mut others) = Shared::try_unwrap(others)
         {
             others.take_values(work);
@@ -1149,20 +1200,45 @@ fn copy_element(value: &Value) -> Value {
     value.clone()
 }
 
-#[cold]
-#[inline(never)]
-fn drop_inline_recursive(values: &mut [Option<Value>; INLINE_SLOTS], len: usize) {
-    let mut taken = [const { None }; INLINE_SLOTS];
-    for i in 0..len {
-        taken[i] = values[i].take();
+fn fork_inline<const N: usize>(
+    values: &[Option<Value>; N],
+    fork: &mut crate::Fork<'_>,
+    inline: impl FnOnce([Option<Value>; N]) -> PropertySlots,
+) -> PropertySlots {
+    let mut counted = false;
+    let mut leaf = true;
+    let out = values.each_ref().map(|slot| {
+        slot.as_ref().map(|value| {
+            counted |= matches!(value, Value::Array(_) | Value::String(_));
+            let mapped = fork.value(value);
+            leaf &= fork.is_trivially_shared(value);
+            mapped
+        })
+    });
+    if leaf && counted {
+        PropertySlots::Heap(HeapSlots::Shared {
+            slots: Rc::from_iter(out),
+            leaf: true,
+        })
+    } else {
+        inline(out)
     }
-    PhpArray::release_entries(taken.into_iter().take(len).flatten());
+}
+
+/// Empties slots that have storage of their own.
+#[inline(always)]
+fn clear_slots(slots: &mut [Option<Value>]) {
+    if slots.iter().any(may_recurse_on_drop) {
+        drop_recursive(slots);
+    } else {
+        slots.fill_with(|| None);
+    }
 }
 
 #[cold]
 #[inline(never)]
-fn drop_heap_recursive(slice: &mut [Option<Value>]) {
-    PhpArray::release_entries(slice.iter_mut().filter_map(Option::take));
+fn drop_recursive(slice: &mut [Option<Value>]) {
+    PhpArray::release_entries(slice.iter_mut().map(Option::take));
 }
 
 #[cold]
@@ -1182,32 +1258,37 @@ impl Drop for Properties {
     /// property table before its declared slots.
     #[inline]
     fn drop(&mut self) {
-        drop(self.others.take());
+        drop(self.slots.take_others());
         match &mut self.slots {
-            PropertySlots::Empty => {}
-            PropertySlots::Inline { len, values } => {
-                let len = usize::from(*len).min(INLINE_SLOTS);
-                if values[..len].iter().any(may_recurse_on_drop) {
-                    drop_inline_recursive(values, len);
+            PropertySlots::Empty | PropertySlots::Both(_) | PropertySlots::Others(_) => {}
+            PropertySlots::One(slots) => {
+                if slots.iter().any(may_recurse_on_drop) {
+                    drop_recursive(slots);
+                }
+            }
+            PropertySlots::Pair(slots) => {
+                if slots.iter().any(may_recurse_on_drop) {
+                    drop_recursive(slots);
                 }
             }
             PropertySlots::Heap(HeapSlots::Owned(slots)) => {
                 if slots.iter().any(may_recurse_on_drop) {
-                    drop_heap_recursive(slots);
+                    drop_recursive(slots);
                 }
             }
-            PropertySlots::Heap(HeapSlots::Deferred { slots, deferred }) => {
+            PropertySlots::Heap(HeapSlots::Deferred(state)) => {
+                let DeferredSlots { slots, deferred } = &mut **state;
                 if let Some(deferred) = deferred.take() {
                     drop_deferred_slots(slots, deferred);
                 } else if slots.iter().any(may_recurse_on_drop) {
-                    drop_heap_recursive(slots);
+                    drop_recursive(slots);
                 }
             }
             PropertySlots::Heap(HeapSlots::Shared { slots, .. }) => {
                 if let Some(slice) = Rc::get_mut(slots)
                     && slice.iter().any(may_recurse_on_drop)
                 {
-                    drop_heap_recursive(slice);
+                    drop_recursive(slice);
                 }
             }
         }
@@ -1217,6 +1298,129 @@ impl Drop for Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_slots_survive_dynamic_properties_and_materialize_on_write() {
+        struct Deferred(Option<Value>);
+        impl DeferredProperty for Deferred {
+            fn value(&self) -> &Option<Value> {
+                &self.0
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn release(self: Box<Self>, work: &mut Vec<Value>) {
+                work.extend(self.0);
+            }
+        }
+
+        for count in [3, 7, 20] {
+            let layout = Rc::new(PropertyLayout::new(
+                (0..count).map(|i| ArrayKey::str(format!("p{i}"))),
+            ));
+            let template = Properties::with_layout(
+                layout,
+                vec![Some(Value::Int(1)); count].into_boxed_slice(),
+            );
+            let last = count - 1;
+            let make = || Box::new(Deferred(Some(Value::Int(2)))) as Box<dyn DeferredProperty>;
+            let updated = template
+                .clone_with_updates(Some((last, make())), |slots| {
+                    slots[0] = Some(Value::Int(3));
+                })
+                .unwrap();
+            assert_eq!(updated.slot(0), Some(&Value::Int(3)));
+            assert_eq!(template.slot(0), Some(&Value::Int(1)));
+            assert_eq!(updated.slot(last), Some(&Value::Int(2)));
+            assert!(updated.slot_entry_fast(last).is_none());
+            assert!(
+                template
+                    .clone_with_updates(Some((count, make())), |_| {})
+                    .is_none()
+            );
+            let mut props = template.clone();
+            assert!(props.defer_slot(last, Box::new(Deferred(Some(Value::Int(2))))));
+            props.insert(ArrayKey::str("extra"), Value::Int(3));
+            assert!(props.slot_entry_fast(last).is_none());
+            assert!(props.slot_entry_mut_fast(last).is_none());
+            assert_eq!(props.slot(last), Some(&Value::Int(2)));
+            assert_eq!(
+                props.clone().slot_entry_fast(last),
+                Some(&Some(Value::Int(2)))
+            );
+            assert_eq!(
+                props.set_slot(last, Value::Int(4)),
+                Some(Some(Value::Int(2)))
+            );
+            assert_eq!(props.slot_entry_fast(last), Some(&Some(Value::Int(4))));
+            assert_eq!(template.slot(last), Some(&Value::Int(1)));
+        }
+    }
+
+    #[test]
+    fn promoted_slots_keep_their_length_and_storage_through_recycling() {
+        for len in 0..=4 {
+            let make = |base: i64| {
+                std::array::from_fn(|i| (i < len).then_some(Value::Int(base + i as i64)))
+            };
+            let template = Properties::from_inline_slots(None, len as u8, make(10));
+            let mut props = template.clone();
+            assert!(props.slot_entry_fast(len).is_none());
+            assert!(props.slot_entry_mut_fast(len).is_none());
+            let key = ArrayKey::str("extra");
+            props.insert(key.clone(), Value::Int(100));
+            let mut copy = props.clone();
+            copy.insert(key.clone(), Value::Int(200));
+            assert_eq!(props.get(&key), Some(&Value::Int(100)));
+            assert_eq!(copy.get(&key), Some(&Value::Int(200)));
+            for i in 0..len {
+                assert_eq!(
+                    props.slot_entry_fast(i),
+                    Some(&Some(Value::Int(10 + i as i64)))
+                );
+                *props.slot_entry_mut_fast(i).unwrap() = None;
+                assert_eq!(copy.slot(i), Some(&Value::Int(10 + i as i64)));
+            }
+
+            assert!(props.clear_values_keep_layout());
+            assert!(props.others().is_none());
+            let storage = props.slots.stored().as_ptr();
+            assert!(props.copy_template_values(&template));
+            assert_eq!(props.slots.stored(), template.slots.stored());
+            assert!(props.clear_values_keep_layout());
+            assert!(props.set_inline_values(len as u8, make(20)));
+            assert_eq!(props.slots.stored().as_ptr(), storage);
+            assert_eq!(props.slots.stored(), &make(20)[..len]);
+        }
+    }
+
+    #[test]
+    fn mixed_properties_detach_only_on_the_first_write_to_each_table() {
+        for count in 1..=5 {
+            let keys = (0..count).map(|i| ArrayKey::str(format!("p{i}")));
+            let layout = Rc::new(PropertyLayout::new(keys));
+            let mut props = Properties::with_layout(
+                layout,
+                vec![Some(Value::Int(7)); count].into_boxed_slice(),
+            );
+            let extra = ArrayKey::str("extra");
+            props.insert(extra.clone(), Value::Int(8));
+            let mut copy = props.clone();
+            let last = count - 1;
+            *copy.slot_entry_mut_fast(last).unwrap() = Some(Value::Int(9));
+            assert_eq!(props.slot(last), Some(&Value::Int(7)));
+            assert_eq!(copy.slot(last), Some(&Value::Int(9)));
+            assert!(std::ptr::eq(
+                props.others().unwrap(),
+                copy.others().unwrap()
+            ));
+            copy.remove(&extra);
+            assert_eq!(props.get(&extra), Some(&Value::Int(8)));
+            assert_eq!(copy.get(&extra), None);
+        }
+    }
 
     /// A table of properties the class does not declare: `(array) $object`
     /// reads the names of integers as integers, `get_object_vars` and
