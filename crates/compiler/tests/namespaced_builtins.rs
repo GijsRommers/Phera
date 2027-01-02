@@ -525,3 +525,16 @@ fn assert_shared_result(code: &[Instruction]) {
     assert!(matches!(code[target.index() - 1], I::Call {dst: result, ..} if result == *dst));
     assert_eq!(code[target.index()], I::Return { src: *dst });
 }
+
+/// `strlen("$x.name")` in a namespace: an interpolated string is an argument
+/// like any other, so the call has both forms.
+#[test]
+fn an_interpolated_argument_keeps_the_guarded_form() {
+    for argument in ["\"$x.name\"", "\"{$x->a}-{$x[1]}\"", "\"{$x->text('a')}!\""] {
+        let source =
+            format!("<?php namespace App; function f($x) {{ return strlen({argument}); }}");
+        let kinds = kinds(&function_instructions(&source));
+        assert_eq!(kinds[0], "GuardBuiltin", "{argument}");
+        assert!(kinds.contains(&"NamespacedBuiltin"), "{argument}");
+    }
+}
