@@ -14,7 +14,7 @@
 
 use phera_bytecode::{
     BinaryOp, CallResult, ClassBinding, ConstId, FetchMode, FinallyEntry, FunctionId, IncDec,
-    IterId, MethodSiteId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
+    Instruction, IterId, MethodSiteId, NameId, PathId, Reg, StaticId, SymbolId, Target, TypeId,
 };
 
 use phera_value::Value;
@@ -71,9 +71,17 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         mode: FetchMode,
         is_this: bool,
     ) -> Result<(), CompiledExit> {
-        let step =
-            self.machine
-                .fetch_prop_fast::<G>(&self.position(ip), dst, object, path, mode, is_this);
+        let step = self.machine.fetch_prop_fast::<G>(
+            &Instruction::FetchProp {
+                dst,
+                object,
+                path,
+                mode,
+                is_this,
+            },
+            &self.position(ip),
+            self.machine.code.facts(self.frame.function),
+        );
         self.finish_plain(ip, step)
     }
 
@@ -86,9 +94,16 @@ impl<const G: bool> NativeAotCtx<'_, '_, G> {
         path: PathId,
         is_this: bool,
     ) -> Result<(), CompiledExit> {
-        let step =
-            self.machine
-                .assign_prop_fast::<G>(&self.position(ip), object, src, path, is_this);
+        let step = self.machine.assign_prop_fast::<G>(
+            &Instruction::AssignProp {
+                object,
+                src,
+                path,
+                is_this,
+            },
+            &self.position(ip),
+            self.machine.code.facts(self.frame.function),
+        );
         self.finish_plain(ip, step)
     }
 

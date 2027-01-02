@@ -33,7 +33,7 @@ impl Machine<'_> {
         self.fetch_path::<G>(
             &Instruction::Fetch { dst, path, mode },
             &position,
-            (dst, path, mode),
+            self.code.facts(position.frame.function),
         )
     }
 

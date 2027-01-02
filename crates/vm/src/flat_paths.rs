@@ -84,20 +84,26 @@ impl CodeTable {
     /// Path `path` of the function that `facts` describes.
     #[inline(always)]
     pub(crate) fn path(&self, facts: &FunctionFacts, path: PathId) -> Option<PathView<'_>> {
+        self.short_path(facts, path)
+            .or_else(|| self.long_path(facts, path))
+    }
+
+    /// [`Self::path`] if its steps are in the record itself, as nearly all
+    /// are. A caller that leaves the others to code of its own keeps the
+    /// path in registers.
+    #[inline(always)]
+    pub(crate) fn short_path(&self, facts: &FunctionFacts, path: PathId) -> Option<PathView<'_>> {
         let paths = self.unit_cache(facts).paths();
         let record = paths.get(facts.first_path as usize + path.index())?;
-        match record.steps.get(..usize::from(record.length)) {
-            Some(steps) => Some(PathView {
-                base: record.base,
-                steps,
-            }),
-            None => self.long_path(facts, path),
-        }
+        Some(PathView {
+            base: record.base,
+            steps: record.steps.get(..usize::from(record.length))?,
+        })
     }
 
     #[cold]
     #[inline(never)]
-    fn long_path(&self, facts: &FunctionFacts, path: PathId) -> Option<PathView<'_>> {
+    pub(crate) fn long_path(&self, facts: &FunctionFacts, path: PathId) -> Option<PathView<'_>> {
         self.function_of(facts)
             .paths
             .get(path.index())

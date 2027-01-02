@@ -29,6 +29,8 @@ use crate::calls::path_reads::static_read_step;
 use crate::calls::prepared_call::CallKind;
 use crate::classes::class_state::StaticSlot;
 use crate::element_writes::MOST_KEYS;
+use crate::flat_paths::PathView;
+use crate::function_facts::FunctionFacts;
 use crate::unit_caches::PropSite;
 
 impl Machine<'_> {
@@ -67,19 +69,19 @@ impl Machine<'_> {
     }
 
     /// `Fetch` of a path that starts at a static property, in a method or a
-    /// closure. `None` leaves the read to the VM.
+    /// closure. `None` leaves the read to the VM. `view` is the path, `facts`
+    /// what the loop knows of the running function.
     #[inline(never)]
     pub(super) fn fetch_static_property<const GUARDED: bool>(
         &mut self,
         position: &Position,
+        facts: &FunctionFacts,
+        view: PathView<'_>,
         (destination, path, mode): (Reg, PathId, FetchMode),
     ) -> Option<Step> {
-        let position = *position;
-        let function = position.frame.function;
-        let facts = self.code.facts(function);
-        let view = self.code.path(facts, path)?;
-        let site = self.prop_site(function, path)?.get();
-        if let Some(slot) = self.site_slot(site, position, view.base)
+        let code = self.code;
+        let site = code.unit_cache(facts).prop_site(facts, path)?.get();
+        if let Some(slot) = self.site_slot(site, position, facts, view.base)
             && let Some(cell) = self.class_states.value(slot)
             && let Some(next) = static_read_step::<GUARDED, _>(
                 cell,
@@ -96,17 +98,23 @@ impl Machine<'_> {
         if mode == FetchMode::Destructure {
             return None;
         }
-        let body = self.code.function_of(facts).paths.get(path.index())?;
-        self.fill_static_site(position, path, body);
-        Some(self.fetch_static_path::<GUARDED>(position, destination, body, mode))
+        let body = code.function_of(facts).paths.get(path.index())?;
+        self.fill_static_site(*position, path, body);
+        Some(self.fetch_static_path::<GUARDED>(*position, destination, body, mode))
     }
 
     /// The slot of the static property that `site`, of a path from `base`,
     /// stands for in this call. A `static::$name` asks the called class when
     /// it is read in a closure, or when some class declares it again.
     #[inline(always)]
-    fn site_slot(&self, site: PropSite, position: Position, base: PathBase) -> Option<StaticSlot> {
-        let scope = self.caller_scope_index(position);
+    fn site_slot(
+        &self,
+        site: PropSite,
+        position: &Position,
+        facts: &FunctionFacts,
+        base: PathBase,
+    ) -> Option<StaticSlot> {
+        let scope = self.scope_index_of(position.frame, facts);
         if site.class != PropSite::CLOSURE_STATIC {
             if site.scope_flags != PropSite::scope_bits(scope) | PropSite::PROP_READABLE {
                 return None;

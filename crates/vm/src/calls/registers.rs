@@ -631,25 +631,26 @@ impl Registers {
     pub(crate) fn tail_mut(&mut self, base: usize) -> Tail<'_> {
         Tail {
             slots: &mut self.slots[base..],
-            receiver: None,
+            before: &[],
         }
     }
     /// The registers from `base` on, and the receiver before them.
     #[inline(always)]
     pub(crate) fn frame_mut(&mut self, base: usize) -> Tail<'_> {
-        let (prefix, slots) = self.slots.split_at_mut(base);
-        let receiver = prefix.last();
-        Tail { slots, receiver }
+        let (before, slots) = self.slots.split_at_mut(base);
+        Tail { slots, before }
     }
+    /// The [`WINDOW`] registers from `base` on, and the receiver before them.
+    /// The interpreter loop takes it again after every step that it does not
+    /// do in the window, so it does no more than find the registers.
     #[inline(always)]
-    pub(crate) fn window_at(&mut self, base: usize) -> Option<Window<'_>> {
+    pub(crate) fn window_at(&mut self, base: usize) -> Window<'_> {
         let end = base + WINDOW;
         if self.slots.len() < end {
             self.grow_backing(end);
         }
-        let (prefix, slots) = self.slots.get_mut(..end)?.split_at_mut(base);
-        let receiver = prefix.last();
-        Some(Tail { slots, receiver })
+        let (before, slots) = self.slots[..end].split_at_mut(base);
+        Tail { slots, before }
     }
 }
 
@@ -680,7 +681,9 @@ pub(crate) const WINDOW: usize = 256;
 pub(crate) type Window<'a> = Tail<'a, true>;
 pub(crate) struct Tail<'a, const FIXED: bool = false> {
     slots: &'a mut [Slot],
-    receiver: Option<&'a Slot>,
+    /// The registers below the window. The last one is the receiver of a
+    /// method, which few instructions read: it is looked up when one does.
+    before: &'a [Slot],
 }
 impl<const FIXED: bool> Tail<'_, FIXED> {
     /// The same window for one call that is not inlined. The loop's own
@@ -691,7 +694,7 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
     pub(crate) fn lent(&mut self) -> Tail<'_, FIXED> {
         Tail {
             slots: &mut *self.slots,
-            receiver: self.receiver,
+            before: self.before,
         }
     }
     #[inline(always)]
@@ -727,8 +730,9 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
             .ok()?;
         Some((target, source))
     }
+    #[inline(always)]
     pub(crate) fn receiver(&self) -> Option<&Value> {
-        self.receiver?.as_ref()
+        self.before.last()?.as_ref()
     }
 }
 /// The window position of register `register`: its low byte, always below
@@ -844,31 +848,17 @@ impl<const FIXED: bool> Tail<'_, FIXED> {
         register: Reg,
         value: Value,
     ) -> crate::fast::ScalarStep {
-        use crate::fast::ScalarStep;
-        let Some(word) = self.slots.get_mut(Self::index(register)) else {
-            return ScalarStep::Fallback;
+        let Some(slot) = self.slots.get_mut(Self::index(register)) else {
+            return crate::fast::ScalarStep::Fallback;
         };
-        let released = GUARDED && crate::fast::frees_on_drop(word);
-        crate::fast::write_slot(word, Some(value));
-        if released {
-            ScalarStep::Released
-        } else {
-            ScalarStep::Complete
-        }
+        crate::fast::overwrite_slot::<GUARDED>(slot, Some(value))
     }
     #[inline(always)]
     pub(crate) fn clear<const GUARDED: bool>(&mut self, register: Reg) -> crate::fast::ScalarStep {
-        use crate::fast::ScalarStep;
-        let Some(word) = self.slots.get_mut(Self::index(register)) else {
-            return ScalarStep::Fallback;
+        let Some(slot) = self.slots.get_mut(Self::index(register)) else {
+            return crate::fast::ScalarStep::Fallback;
         };
-        let released = GUARDED && crate::fast::frees_on_drop(word);
-        crate::fast::write_slot(word, None);
-        if released {
-            ScalarStep::Released
-        } else {
-            ScalarStep::Complete
-        }
+        crate::fast::overwrite_slot::<GUARDED>(slot, None)
     }
 }
 

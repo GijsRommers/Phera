@@ -93,8 +93,9 @@ fn cast_to_int(operand: Option<&Option<Value>>) -> Option<Value> {
 /// Keep the large operator dispatch outside the scalar loop. Pass the IP
 /// by value so the caller can keep its copy in a register across the call.
 ///
-/// `.` and `+` have functions of their own: the one for all operators saves
-/// every register and makes a large frame before it looks at any.
+/// `.`, `.=` and `+` have functions of their own: the one for all operators
+/// saves every register and makes a large frame before it looks at any. Each
+/// gives the whole answer, `ip` included, so that this one only jumps to it.
 #[inline(never)]
 pub(crate) fn value_step_on_window<const GUARDED: bool>(
     instruction: &Instruction,
@@ -107,18 +108,18 @@ pub(crate) fn value_step_on_window<const GUARDED: bool>(
             dst,
             lhs,
             rhs,
-        } => (concat_step::<GUARDED>(slots, dst, (lhs, rhs)), ip),
+        } => concat_step::<GUARDED>(slots, dst, (lhs, rhs), ip),
         Instruction::AssignOp {
             op: BinaryOp::Concat,
             local,
             src,
-        } if local != src => (assign_concat_plain(slots, local, src), ip),
+        } if local != src => assign_concat_step(slots, local, src, ip),
         Instruction::Binary {
             op: BinaryOp::Add,
             dst,
             lhs,
             rhs,
-        } => (add_step::<GUARDED>(slots, dst, (lhs, rhs)), ip),
+        } => add_step::<GUARDED>(slots, dst, (lhs, rhs), ip),
         _ => any_value_step::<GUARDED>(instruction, slots, ip),
     }
 }
@@ -130,7 +131,8 @@ fn add_step<const GUARDED: bool>(
     slots: &mut crate::calls::registers::Tail<'_>,
     dst: Reg,
     (lhs, rhs): (Reg, Reg),
-) -> ScalarStep {
+    ip: usize,
+) -> (ScalarStep, usize) {
     let sum = match (
         slots.get(lhs.index()).as_deref(),
         slots.get(rhs.index()).as_deref(),
@@ -138,12 +140,16 @@ fn add_step<const GUARDED: bool>(
         (Some(Some(left @ Value::Array(_))), Some(Some(right @ Value::Array(_)))) => {
             phera_value::add(left, right, &mut phera_value::NoDiagnostics).ok()
         }
-        _ => return binary_value::<GUARDED>(slots, BinaryOp::Add, dst, (lhs, rhs)),
+        _ => {
+            let step = binary_value::<GUARDED>(slots, BinaryOp::Add, dst, (lhs, rhs));
+            return (step, ip);
+        }
     };
-    match sum {
+    let step = match sum {
         Some(sum) => store::<GUARDED, _>(slots, dst, sum),
         None => ScalarStep::Fallback,
-    }
+    };
+    (step, ip)
 }
 
 /// `$left . $right`, as [`binary_value`] does it.
@@ -152,8 +158,21 @@ fn concat_step<const GUARDED: bool>(
     slots: &mut crate::calls::registers::Tail<'_>,
     dst: Reg,
     operands: (Reg, Reg),
-) -> ScalarStep {
-    binary_value::<GUARDED>(slots, BinaryOp::Concat, dst, operands)
+    ip: usize,
+) -> (ScalarStep, usize) {
+    let step = binary_value::<GUARDED>(slots, BinaryOp::Concat, dst, operands);
+    (step, ip)
+}
+
+/// `$local .= $src`, as [`assign_concat_plain`] does it.
+#[inline(never)]
+fn assign_concat_step(
+    slots: &mut crate::calls::registers::Tail<'_>,
+    local: Reg,
+    src: Reg,
+    ip: usize,
+) -> (ScalarStep, usize) {
+    (assign_concat_plain(slots, local, src), ip)
 }
 
 #[inline(never)]
