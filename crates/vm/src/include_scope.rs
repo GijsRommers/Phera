@@ -44,8 +44,12 @@ impl Vm {
         if self.call_stack.code_exceeds_limit(&self.code, &unit) {
             return Err(self.memory_error());
         }
-        self.publish_declaration_warnings(&unit);
-        self.declare_included_functions(&unit)?;
+        if unit.metadata.as_ref().is_some_and(|file| file.is_plain) {
+            self.functions_declared();
+        } else {
+            self.publish_declaration_warnings(&unit);
+            self.declare_included_functions(&unit)?;
+        }
         let function = self.code.load(&unit);
         if let Some(destination) = destination
             && self.declares_without_running(&unit, function)

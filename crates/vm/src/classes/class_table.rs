@@ -363,6 +363,14 @@ impl ClassTable {
         self.by_number(*number)
     }
 
+    /// Whether the class that was declared last has this name, which most
+    /// often is the one that an autoloader was asked for.
+    pub(crate) fn last_declared_is(&self, name: &[u8]) -> bool {
+        let last = self.declared.last();
+        last.and_then(|position| self.local.get(*position as usize)?.as_ref())
+            .is_some_and(|class| class.name.as_bytes().eq_ignore_ascii_case(name))
+    }
+
     /// The class this request linked at worker `position`.
     pub(crate) fn at_position(&self, position: u32) -> Option<Rc<Class>> {
         self.local.get(position as usize)?.clone()

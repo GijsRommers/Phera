@@ -289,7 +289,7 @@ impl Vm {
             return ResolvedName::Absent;
         }
         let callback_name = name.strip_prefix('\\').unwrap_or(name);
-        if self.has_autoloaders() || is_bundled_class_name(callback_name) {
+        if self.has_autoloaders() || is_bundled_class_name(callback_name.as_bytes()) {
             return ResolvedName::Fallback;
         }
         ResolvedName::Absent

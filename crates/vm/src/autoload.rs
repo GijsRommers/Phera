@@ -1,9 +1,9 @@
 //! `new App\Service` asks registered SPL callbacks only after class lookup misses.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{borrow::Cow, collections::HashSet, rc::Rc};
 
 use phera_extension_api::{NativeError, Unwind};
-use phera_value::Value;
+use phera_value::{PhpString, Value};
 
 use crate::{Vm, calls::call_state::Callee, classes::Class, error_traces::NativeTrace};
 
@@ -20,32 +20,32 @@ pub(crate) struct Autoloaders {
 /// autoloaders for one of them again. A load is rarely in more than three
 /// others, so this is a list. Fibers end their loads in any order.
 #[derive(Default)]
-pub(crate) struct ActiveLoads(Vec<Box<str>>);
+pub(crate) struct ActiveLoads(Vec<PhpString>);
 
 impl ActiveLoads {
     /// Adds `name`. `false` when it is there already, in any case.
-    pub(crate) fn insert(&mut self, name: &str) -> bool {
+    pub(crate) fn insert(&mut self, name: &PhpString) -> bool {
         let is_new = self.position(name).is_none();
         if is_new {
-            self.0.push(name.into());
+            self.0.push(name.clone());
         }
         is_new
     }
 
-    pub(crate) fn remove(&mut self, name: &str) {
+    pub(crate) fn remove(&mut self, name: &PhpString) {
         if let Some(position) = self.position(name) {
             self.0.remove(position);
         }
     }
 
     /// The innermost load first. Names of one namespace differ at the end.
-    fn position(&self, name: &str) -> Option<usize> {
+    fn position(&self, name: &PhpString) -> Option<usize> {
         self.0.iter().rposition(|active| {
             // A load ends with the name it started with.
-            **active == *name
+            active == name
                 || active.len() == name.len()
-                    && std::iter::zip(active.bytes().rev(), name.bytes().rev())
-                        .all(|(a, b)| a.eq_ignore_ascii_case(&b))
+                    && std::iter::zip(active.iter().rev(), name.iter().rev())
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
         })
     }
 }
@@ -64,7 +64,8 @@ pub(crate) struct RegisteredLoader {
 /// call boundaries load the class themselves and call the native again
 /// (`calls::native_retries`).
 pub(crate) struct ClassMiss {
-    pub(crate) name: String,
+    /// Shared with the autoloaders, which get it as their argument.
+    name: PhpString,
     failure: MissFailure,
     declaring: Option<DeclaringClass>,
 }
@@ -96,7 +97,7 @@ impl ClassMiss {
     /// The one class this miss needs, as the autoloaders are given its
     /// name. `None` for a class that waits for the types of a signature,
     /// and for any other error.
-    pub(crate) fn loadable_name(error: &NativeError) -> Option<&str> {
+    pub(crate) fn loadable_name(error: &NativeError) -> Option<PhpString> {
         let NativeError::Unwind(Unwind(payload)) = error else {
             return None;
         };
@@ -109,8 +110,16 @@ impl ClassMiss {
     }
 
     /// The class name without a leading backslash.
-    pub(crate) fn loaded_name(&self) -> &str {
-        self.name.strip_prefix('\\').unwrap_or(&self.name)
+    fn loaded_name(&self) -> PhpString {
+        match self.name.strip_prefix(b"\\") {
+            Some(name) => name.into(),
+            None => self.name.clone(),
+        }
+    }
+
+    /// The class name as the code wrote it.
+    pub(crate) fn name(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.name)
     }
 
     pub(crate) fn keep_pending_shape(error: &mut NativeError) {
@@ -148,9 +157,9 @@ impl ClassMiss {
     }
 
     pub(crate) fn method_signatures(pending: PendingClass) -> NativeError {
-        let name = pending.class.name.clone();
+        let name = pending.class.name.as_str();
         NativeError::Unwind(Unwind(Box::new(Self {
-            name,
+            name: name.into(),
             failure: MissFailure::MethodSignatures(pending),
             declaring: None,
         })))
@@ -183,7 +192,7 @@ impl ClassMiss {
             return NativeError::Unwind(Unwind(Box::new(failure)));
         };
         NativeError::Unwind(Unwind(Box::new(Self {
-            name,
+            name: name.into(),
             failure: MissFailure::PropertySignature {
                 remaining: names.collect(),
                 failure,
@@ -193,17 +202,16 @@ impl ClassMiss {
     }
 
     pub(crate) fn error(self) -> NativeError {
+        let name = self.name();
         match self.failure {
-            MissFailure::Lookup(kind) => {
-                NativeError::error(format!("{kind} \"{}\" not found", self.name))
+            MissFailure::Lookup(kind) => NativeError::error(format!("{kind} \"{name}\" not found")),
+            MissFailure::Member(kind, ref member) => {
+                crate::unsupported_items::omitted_member(kind, &name, member)
+                    .unwrap_or_else(|| NativeError::error(format!("Class \"{name}\" not found")))
             }
-            MissFailure::Member(kind, member) => crate::unsupported_items::omitted_member(
-                kind, &self.name, &member,
-            )
-            .unwrap_or_else(|| NativeError::error(format!("Class \"{}\" not found", self.name))),
-            MissFailure::MethodSignatures(pending) => pending.methods.first().map_or_else(
+            MissFailure::MethodSignatures(ref pending) => pending.methods.first().map_or_else(
                 || internal_error!("empty method variance obligation"),
-                |method| method.error(method.names.first().unwrap_or(&self.name)),
+                |method| method.error(method.names.first().map_or(&*name, String::as_str)),
             ),
             MissFailure::PropertySignature { failure, .. } => {
                 NativeError::Unwind(Unwind(Box::new(failure)))
@@ -265,49 +273,44 @@ impl Vm {
         if let Some(class) = self.load_bundled_class(callback_name).await? {
             return Ok(Some(class));
         }
-        if !self.asks_autoloaders(callback_name) {
+        if !self.asks_autoloaders(callback_name.as_bytes()) {
             return Ok(None);
         }
-        if !self.autoload.active.insert(callback_name) {
+        let active = PhpString::from(callback_name);
+        if !self.autoload.active.insert(&active) {
             return Ok(None);
         }
         let result = self.call_autoloaders(callback_name, origin).await;
-        self.autoload.active.remove(callback_name);
+        self.autoload.active.remove(&active);
         result?;
         // Not `get`, which takes a backslash off: `\\Invoice` names no class.
         let loaded = self.classes.get_unqualified(callback_name.as_bytes());
         let loaded = loaded.cloned();
         if loaded.is_some() {
-            self.note_autoload(callback_name);
+            self.note_autoload(callback_name.as_bytes());
         }
         Ok(loaded)
     }
 
     /// Whether the autoloaders are asked for a class of this name, which
     /// has no leading backslash.
-    pub(crate) fn asks_autoloaders(&self, name: &str) -> bool {
-        !self.autoload.callbacks.is_empty()
-            && !name.is_empty()
-            // Without an early end, so that it is done for many bytes at once.
-            && name.bytes().fold(true, |valid, byte| {
-                valid
-                    & (byte.is_ascii_alphanumeric()
-                        | (byte == b'_')
-                        | (byte == b'\\')
-                        | (byte >= 128))
-            })
+    pub(crate) fn asks_autoloaders(&self, name: &[u8]) -> bool {
+        !self.autoload.callbacks.is_empty() && !name.is_empty() && is_class_name(name)
     }
 
     /// An autoloader has declared the class `name`. A fork tells its worker
     /// which classes its requests autoload, so that a re-boot can declare
     /// them in the snapshot.
-    pub(crate) fn note_autoload(&self, name: &str) {
+    pub(crate) fn note_autoload(&self, name: &[u8]) {
         if self.snapshot.mode == super::SnapshotMode::Forked
             && let Some(sink) = &self.snapshot.warmup_sink
         {
             let mut list = sink.borrow_mut();
-            if !list.iter().any(|class| class.eq_ignore_ascii_case(name)) {
-                list.push(name.to_owned());
+            if !list
+                .iter()
+                .any(|class| class.as_bytes().eq_ignore_ascii_case(name))
+            {
+                list.push(String::from_utf8_lossy(name).into_owned());
             }
         }
     }
@@ -449,7 +452,8 @@ impl Vm {
     async fn load_class_miss(&mut self, miss: ClassMiss) -> Result<(), NativeError> {
         if let MissFailure::PropertySignature { remaining, .. } = &miss.failure {
             let mut attempted = HashSet::new();
-            let names = std::iter::once(&miss.name).chain(remaining);
+            let name = miss.name();
+            let names = std::iter::once(&*name).chain(remaining.iter().map(String::as_str));
             for name in names.clone() {
                 if attempted.insert(name.to_ascii_lowercase()) {
                     self.lookup_class(name).await?;
@@ -458,7 +462,7 @@ impl Vm {
             if names.clone().any(|name| self.classes.get(name).is_none()) {
                 return Err(miss.error());
             }
-        } else if self.lookup_class(&miss.name).await?.is_none() {
+        } else if self.lookup_class(&miss.name()).await?.is_none() {
             return Err(miss.error());
         }
         Ok(())
@@ -500,6 +504,29 @@ impl Vm {
             Box::pin(self.lookup_class(&name)).await?;
         }
         Ok(())
+    }
+}
+
+/// Whether `name` has only bytes that a class name can have: 16 at once, the
+/// last ones together with some of those before.
+fn is_class_name(name: &[u8]) -> bool {
+    #[inline(always)]
+    fn all_fit(bytes: &[u8]) -> bool {
+        // Without an early end, so that the compiler can take them together.
+        bytes.iter().fold(true, |fit, &byte| {
+            fit & (((byte | 0x20).wrapping_sub(b'a') < 26)
+                | (byte.wrapping_sub(b'0') < 10)
+                | (byte == b'_')
+                | (byte == b'\\')
+                | (byte >= 128))
+        })
+    }
+    match name.last_chunk::<16>() {
+        Some(last) => {
+            let (chunks, _) = name.as_chunks::<16>();
+            chunks.iter().chain([last]).all(|chunk| all_fit(chunk))
+        }
+        None => all_fit(name),
     }
 }
 
@@ -572,6 +599,23 @@ impl crate::snapshot::ForkCopy for Autoloaders {
             active: Default::default(),
             declaring: Default::default(),
             pending: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_class_name_is_checked_to_its_last_byte() {
+        let fits = |byte: u8| byte.is_ascii_alphanumeric() || b"_\\".contains(&byte) || byte > 127;
+        for length in 1..40 {
+            for place in 0..length {
+                for byte in 0..=255 {
+                    let mut name = vec![b'a'; length];
+                    name[place] = byte;
+                    assert_eq!(super::is_class_name(&name), fits(byte), "{byte} at {place}");
+                }
+            }
         }
     }
 }

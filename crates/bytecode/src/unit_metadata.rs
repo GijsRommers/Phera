@@ -11,6 +11,12 @@ pub struct UnitMetadata {
     /// The file revision's number in the process, from 1: a request finds
     /// a file it loaded already at this position of a flat table.
     pub id: u32,
+    /// The number of the file's path in the process, the same for every
+    /// revision: a request notes by it which files it included.
+    pub path: u32,
+    /// Whether the file starts with no diagnostic of its own and declares no
+    /// function before it runs: most files that autoloaders load.
+    pub is_plain: bool,
     pub functions: Box<[FunctionSignature]>,
     pub names: Box<[String]>,
     pub symbols: Box<[String]>,
@@ -42,6 +48,10 @@ impl UnitMetadata {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         Self {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            path: crate::name_keys::path_number(&unit.file),
+            is_plain: unit.scanner_diagnostics.is_empty()
+                && unit.declaration_warnings.is_empty()
+                && unit.hoisted.is_empty(),
             name_keys: crate::name_keys::keys(names.iter().map(String::as_str)),
             prop_keys: crate::name_keys::prop_keys(unit.names.iter().map(String::as_str)),
             symbol_keys: crate::name_keys::keys(symbols.iter().map(String::as_str)),
