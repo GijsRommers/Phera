@@ -14,18 +14,14 @@
 //! pipes, gzip, blocking transfers, coercions, and any warning or error decline
 //! to `None` so the general async or sync function runs with full PHP semantics.
 
-use std::borrow::Cow;
-use std::fs;
 use std::io::SeekFrom;
 
-use phera_extension_api::{
-    MethodEnv, Registry, RequestState, Value, WorkingDirectory, value::Resource,
-};
+use phera_extension_api::{MethodEnv, Registry, RequestState, Value, value::Resource};
 
 use crate::handles::seek_from;
 use crate::io_policy::{CHUNK, INLINE_LIMIT, IoPolicy};
 use crate::metadata::{metadata_fields, stat_value};
-use crate::request::{Files, path, resource};
+use crate::request::{Files, resource};
 use crate::stream::{Backing, Stream, Wrapper};
 use crate::stream_options::metadata;
 use crate::wrapper::{Target, open_php_inline};
@@ -436,24 +432,6 @@ fn quiet_file_get_contents(env: &mut dyn MethodEnv, slots: &[Option<Value>]) -> 
             );
             files.claim_id();
             stream.read(None).ok().map(Value::from)
-        }
-        Target::File(filename) => {
-            let file = path(filename);
-            let resolved = if file.is_absolute() {
-                Cow::Borrowed(file)
-            } else {
-                let directory = state.get_or_default::<WorkingDirectory>();
-                Cow::Owned(directory.resolve(file).ok()?)
-            };
-            let meta = fs::metadata(&resolved).ok()?;
-            if !meta.is_file() || meta.len() > INLINE_LIMIT {
-                return None;
-            }
-            let bytes = fs::read(&resolved).ok()?;
-            let files = state.get_or_default::<Files>();
-            files.use_default_context(&Value::Null);
-            files.claim_id();
-            Some(Value::from(bytes))
         }
         _ => None,
     }
