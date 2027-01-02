@@ -5,7 +5,7 @@
 //! never with `opcache.validate_timestamps=0`, else once per
 //! `opcache.revalidate_freq`. What the script itself asked the filesystem
 //! (`file_exists`) is asked again before every fork.
-use crate::{WebWorker, cache::FileStamp, worker_code_cache::WorkerCodeCache};
+use crate::{WebWorker, cache::PrefixStamp, worker_code_cache::WorkerCodeCache};
 use phera_bytecode::CompiledUnit;
 use phera_vm::{IncludeCachePolicy, PrefixPlace, Snapshot, Vm};
 use std::{
@@ -158,7 +158,7 @@ impl Script {
 
 struct Ready {
     snapshot: Rc<Snapshot>,
-    files: Vec<(PathBuf, FileStamp)>,
+    files: Vec<(PathBuf, PrefixStamp)>,
     directories: Vec<PathBuf>,
     cwd: PathBuf,
     policy: IncludeCachePolicy,
@@ -300,16 +300,28 @@ impl Ready {
             if !path.is_absolute() {
                 return None;
             }
-            for parent in path.ancestors().skip(1) {
-                if !directories.insert(parent.to_owned()) {
-                    break;
+            let canonical = match path.canonicalize() {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return None,
+            };
+            let id = *revisions.get(canonical.as_deref().unwrap_or(&path).to_str()?)?;
+            seen.insert(id);
+            let stamp = cache.prefix_stamp(
+                &path,
+                canonical.as_deref(),
+                id,
+                snapshot.prefix_relative(index),
+            )?;
+            // Image-only paths may lack whole directories. Their stamp
+            // re-resolves the complete spelling when validation is due.
+            if matches!(stamp, PrefixStamp::File(_)) {
+                for parent in path.ancestors().skip(1) {
+                    if !directories.insert(parent.to_owned()) {
+                        break;
+                    }
                 }
             }
-            let canonical = path.canonicalize().ok()?;
-            let id = *revisions.get(canonical.to_str()?)?;
-            seen.insert(id);
-            let stamp =
-                cache.prefix_stamp(&path, &canonical, id, snapshot.prefix_relative(index))?;
             files.push((path, stamp));
         }
         // An implicit load without a proven absolute spelling cannot be
@@ -359,8 +371,6 @@ impl Ready {
     }
 
     fn files_unchanged(&self) -> bool {
-        self.files
-            .iter()
-            .all(|(path, stamp)| stamp.unchanged_file(path))
+        self.files.iter().all(|(path, stamp)| stamp.unchanged(path))
     }
 }
