@@ -63,6 +63,12 @@ pub(crate) fn lookup(context: &mut dyn Context, id: i64) -> Option<Rc<Chains>> {
     context.state().get::<Streams>()?.0.get(&id).cloned()
 }
 
+pub(crate) fn has_any(state: &phera_extension_api::RequestState, id: i64) -> bool {
+    state
+        .get::<Streams>()
+        .is_some_and(|streams| streams.0.contains_key(&id))
+}
+
 impl Chains {
     pub(crate) fn len(&self) -> usize {
         self.read.borrow().len() + self.write.borrow().len()

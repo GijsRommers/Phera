@@ -181,6 +181,42 @@ impl Stream {
         )
     }
 
+    pub(crate) fn is_writable(&self) -> bool {
+        self.writable
+    }
+
+    /// Direct slice read for an unfiltered in-memory stream, avoiding an
+    /// intermediate 8 KB stack buffer and `Vec<u8>`.
+    pub(crate) fn read_memory(&mut self, limit: Option<u64>) -> Option<phera_extension_api::Value> {
+        if self.filters.is_some() {
+            return None;
+        }
+        let Backing::Memory(cursor) = &mut self.backing else {
+            return None;
+        };
+        if limit == Some(0) {
+            return Some(phera_extension_api::Value::from(""));
+        }
+        let data = cursor.get_ref();
+        let pos = usize::try_from(cursor.position()).ok()?;
+        if pos >= data.len() {
+            self.eof = true;
+            return Some(phera_extension_api::Value::from(""));
+        }
+        let avail = data.len() - pos;
+        let take = match limit {
+            Some(limit) => usize::try_from(limit).unwrap_or(usize::MAX).min(avail),
+            None => avail,
+        };
+        let value = phera_extension_api::Value::from(&data[pos..pos + take]);
+        cursor.set_position((pos + take) as u64);
+        self.position += take as u64;
+        if limit.is_none_or(|limit| (take as u64) < limit) {
+            self.eof = true;
+        }
+        Some(value)
+    }
+
     pub fn read(&mut self, limit: Option<u64>) -> io::Result<Vec<u8>> {
         let all = limit.is_none();
         let limit = limit.unwrap_or(u64::MAX);

@@ -38,6 +38,7 @@ mod mutations;
 pub mod native;
 mod path_text;
 mod pattern;
+mod quiet;
 mod realpath;
 mod request;
 mod resource;
@@ -135,5 +136,6 @@ impl Extension for Streams {
         transfer::register(registry);
         user_wrappers::register(registry);
         whole_file::register(registry);
+        quiet::register(registry);
     }
 }

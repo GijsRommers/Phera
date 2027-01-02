@@ -7,8 +7,8 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use phera_extension_api::{
-    ArrayKey, Context, FunctionEntry, LocalFuture, MethodEnv, NativeError, NativeResult, Param,
-    ParamType, PhpArray, Registry, Value, args,
+    ArrayKey, Context, FunctionEntry, InternedStr, LocalFuture, MethodEnv, NativeError,
+    NativeResult, Param, ParamType, Registry, RowShape, Value, args,
 };
 use rustix::fs::{Access, access, statvfs};
 
@@ -407,7 +407,7 @@ fn filegroup(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, Nat
     Query::Field(StatField::Gid).run(context, args, "filegroup")
 }
 
-fn metadata_fields(meta: &Metadata) -> [i64; 13] {
+pub(crate) fn metadata_fields(meta: &Metadata) -> [i64; 13] {
     [
         meta.dev() as i64,
         meta.ino() as i64,
@@ -443,11 +443,22 @@ pub(crate) const STAT_NAMES: [&str; 13] = [
 ];
 
 pub(crate) fn stat_array(fields: [i64; 13]) -> NativeResult {
-    let mut result = PhpArray::from_values(fields.map(Value::Int), fields.len());
-    for (name, value) in STAT_NAMES.into_iter().zip(fields) {
-        result.insert(ArrayKey::str(name), Value::Int(value));
+    Ok(stat_value(fields))
+}
+
+pub(crate) fn stat_value(fields: [i64; 13]) -> Value {
+    thread_local! {
+        static SHAPE: RowShape = {
+            let keys = (0..13_i64)
+                .map(ArrayKey::Int)
+                .chain(STAT_NAMES.into_iter().map(|name| {
+                    InternedStr::try_intern(name.as_bytes())
+                        .map_or_else(|| ArrayKey::str(name), ArrayKey::Interned)
+                }));
+            RowShape::new(keys).expect("stat keys are distinct")
+        };
     }
-    Ok(Value::from(result))
+    SHAPE.with(|shape| Value::from(shape.row(fields.into_iter().chain(fields).map(Value::Int))))
 }
 
 fn fstat(context: &mut dyn Context, args: Vec<Value>) -> LocalFuture<'_, NativeResult> {

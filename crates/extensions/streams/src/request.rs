@@ -105,7 +105,7 @@ impl Files {
         }
     }
 
-    fn track(&mut self, value: &Value) {
+    pub(crate) fn track(&mut self, value: &Value) {
         if self.resources.len() >= 256 && self.next_id % 256 == 0 {
             self.resources
                 .retain(|resource| resource.strong_count() > 0);
