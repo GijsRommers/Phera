@@ -3866,6 +3866,7 @@ dependencies = [
  "blake2b_simd",
  "bytes",
  "chrono",
+ "foldhash",
  "futures-util",
  "http",
  "http-body-util",
