@@ -89,6 +89,11 @@ jobs:
           cc --version
           bash .github/scripts/build-pgo.sh --target "$TARGET"
           binary="target/$TARGET/release/phera"
+          # Native packages copy this executable. Omit the unmapped symbol
+          # tables from every package while keeping local PGO builds intact.
+          if [[ "$PLATFORM" == linux-* ]]; then
+            strip --strip-all "$binary"
+          fi
           actual=$(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" "$binary" --version)
           if [[ "$actual" != "Phera $VERSION" ]]; then
             echo "Built version '$actual' does not match tag v$VERSION." >&2
