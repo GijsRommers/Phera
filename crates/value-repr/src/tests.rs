@@ -376,6 +376,25 @@ impl Payload<Runtime> for Probe {
 }
 
 #[test]
+fn conditional_release_preserves_the_final_owner_and_observers() {
+    type S = Shared<Runtime, String>;
+    let allocations = counted(|| {
+        let owner = S::new("live".into());
+        let observer = S::downgrade(&owner);
+        let word = S::into_word(owner.clone());
+        assert!(S::release_unless_last(owner).is_ok());
+        assert_eq!(observer.strong_count(), 1);
+        let last = S::from_word(word).ok().unwrap();
+        let last = S::release_unless_last(last).unwrap_err();
+        assert_eq!(last.as_str(), "live");
+        assert!(S::ptr_eq(&last, &observer.upgrade().unwrap()));
+        drop(last);
+        assert!(observer.upgrade().is_none());
+    });
+    assert_eq!(allocations, 1);
+}
+
+#[test]
 fn typed_make_mut_reuses_the_sole_owner() {
     type S = Shared<Runtime, String>;
     let allocations = counted(|| {

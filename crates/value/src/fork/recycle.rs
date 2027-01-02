@@ -602,11 +602,7 @@ impl Object {
     /// `ids`. An object of the request can have the id of one that is gone.
     #[inline]
     fn is_copy_in(&self, ids: &Rc<ObjectIds>) -> bool {
-        self.of_snapshot
-            && self
-                .pool
-                .as_ref()
-                .is_some_and(|hold| Rc::ptr_eq(&hold.pool, ids))
+        self.of_snapshot && self.pool.as_ref().is_some_and(|pool| Rc::ptr_eq(pool, ids))
     }
 }
 

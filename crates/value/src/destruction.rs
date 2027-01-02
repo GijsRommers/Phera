@@ -51,7 +51,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use crate::array::PhpArray;
-use crate::object::{Object, ObjectIds};
+use crate::object::{Identity, Object, ObjectIds};
 use crate::value::Value;
 
 mod resource_release;
@@ -286,7 +286,7 @@ impl Object {
     /// The id pool of the object's request, which also says whether a
     /// destructor is due there; `None` for an object made without one.
     pub fn pool(&self) -> Option<Rc<ObjectIds>> {
-        self.pool.as_deref().cloned()
+        self.pool.clone()
     }
 
     /// Whether releases made before this one still wait for the interpreter.
@@ -310,24 +310,22 @@ impl Object {
     #[inline(never)]
     fn hand_over(&mut self) {
         self.no_longer_due();
-        let Some(mut hold) = self.pool.take_if(|pool| !pool.doomed.closed.get()) else {
+        // The pool moves with the contents: the id goes back when the new
+        // object is freed, and the new object unregisters itself then.
+        let taken = &mut self.identity.pool;
+        let Some(pool) = taken.take_if(|pool| !pool.doomed.closed.get()) else {
             return;
         };
-        // The hold moves with the contents: the id goes back when the new
-        // object is freed, and the new object unregisters itself then.
-        hold.incarnated = true;
-        let pool = hold.pool.clone();
+        let mut identity = Identity::new(Some(pool.clone()), self.id);
+        identity.incarnated = true;
+        identity.destruction.set(Destruction::Done);
         let origin = self.address();
         let doomed = Shared::new(Object {
-            id: self.id,
             class: self.class.clone(),
             properties: RefCell::new(self.properties.take()),
             native: RefCell::new(self.native.take()),
-            intact: Cell::new(false),
-            of_snapshot: false,
-            destruction: Cell::new(Destruction::Done),
             attachments: Cell::new(self.attachments.take()),
-            pool: Some(hold),
+            identity,
         });
         if let Ok(mut incarnations) = pool.incarnations.try_borrow_mut() {
             let index = self.id as usize;
@@ -344,7 +342,7 @@ impl Drop for Object {
     /// An object without a destructor is simply freed (its property table
     /// frees nested values without recursion, see `array::drop`), and its
     /// id goes back to the pool after that, when its last field, the
-    /// `PoolHold`, is dropped.
+    /// [`Identity`], is dropped.
     #[inline]
     fn drop(&mut self) {
         if self.destruction.get() == Destruction::Due {
@@ -528,6 +526,33 @@ mod tests {
             .map(|item| item.object().id)
             .collect();
         assert_eq!(order, vec![2, 1]);
+    }
+
+    #[test]
+    fn a_slot_walk_stops_releasing_shared_handles_at_the_first_destructor() {
+        let ids = ObjectIds::new();
+        let shared = guard(&ids);
+        let first = guard(&ids);
+        let last = guard(&ids);
+        let (first_id, last_id) = (first.id, last.id);
+        let slots = [
+            Some(Value::Object(shared.clone())),
+            None,
+            Some(Value::Object(first)),
+            None,
+            Some(Value::Object(shared.clone())),
+            Some(Value::Object(last)),
+        ];
+        crate::PhpArray::release_entries(slots.into_iter());
+        let due = ids.take_doomed();
+        assert_eq!(due[0].object().id, first_id);
+        assert_eq!(crate::Shared::strong_count(&shared), 2);
+        drop(due);
+        assert_eq!(crate::Shared::strong_count(&shared), 1);
+        assert_eq!(ids.take_doomed()[0].object().id, last_id);
+        drop(shared);
+        drop(ids.take_doomed());
+        assert_eq!(ids.live(), 0);
     }
 
     #[test]

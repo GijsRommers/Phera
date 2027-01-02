@@ -50,7 +50,7 @@ impl WeakObject {
             object: Shared::downgrade(object),
             id: object.id,
             origin: object.identity(),
-            pool: object.pool.as_deref().map_or_else(Weak::new, Rc::downgrade),
+            pool: object.pool.as_ref().map_or_else(Weak::new, Rc::downgrade),
         }
     }
 
@@ -97,7 +97,7 @@ impl Object {
     /// over from.
     pub fn identity(&self) -> usize {
         if let Some(pool) = &self.pool
-            && pool.incarnated
+            && self.incarnated
             && let Ok(incarnations) = pool.incarnations.try_borrow()
             && let Some(Some((origin, _))) = incarnations.get(self.id as usize)
         {

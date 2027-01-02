@@ -51,7 +51,7 @@ pub use intern::{InternedStr, ShortStr, StrRef};
 pub use key_hashes::{Candidates, KeyHashes, key_hash};
 pub use lazy_object::{LazyObject, LazyStrategy};
 pub use object::{
-    ClassHandle, Object, ObjectCast, ObjectIds, PropertyScope, Resource, SlotRead,
+    ClassHandle, Identity, Object, ObjectCast, ObjectIds, PropertyScope, Resource, SlotRead,
     class_display_name, split_property_key,
 };
 pub use ops::compare::{smart_strcmp, threeway};

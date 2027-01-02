@@ -19,8 +19,7 @@ use crate::{Shared, WeakValue};
 use std::cell::{Cell, RefCell};
 
 use super::Fork;
-use crate::destruction::Destruction;
-use crate::object::{Object, PoolHold};
+use crate::object::{Identity, Object};
 use crate::weak_object::WeakObject;
 
 impl Fork<'_> {
@@ -41,20 +40,14 @@ impl Fork<'_> {
         if let Some(copy) = existing {
             return copy.clone();
         }
+        let mut identity = Identity::new(Some(self.ids.clone()), original.id);
+        identity.of_snapshot = dense;
         let copy = Shared::new(Object {
-            id: original.id,
             class: original.class.clone(),
             properties: RefCell::new(crate::Properties::default()),
             native: RefCell::new(None),
-            intact: Cell::new(false),
-            of_snapshot: dense,
-            destruction: Cell::new(Destruction::Never),
             attachments: Cell::new(None),
-            pool: Some(PoolHold {
-                pool: self.ids.clone(),
-                id: original.id,
-                incarnated: false,
-            }),
+            identity,
         });
         copy.stand_as(original.destruction());
         if dense {
