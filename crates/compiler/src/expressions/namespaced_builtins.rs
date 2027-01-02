@@ -27,7 +27,9 @@
 //! forms create closures of. Each arm
 //! releases its own argument temporaries before the result is used.
 
-use phera_ast::{Argument, Arguments, Expression, ExpressionKind, MemberName, NewTarget, Variable};
+use phera_ast::{
+    Argument, Arguments, Expression, ExpressionKind, MemberName, NewTarget, StringPart, Variable,
+};
 use phera_bytecode::{BuiltinUnary, Reg};
 
 use crate::ir::{Instruction, Target};
@@ -270,6 +272,11 @@ fn declares_nothing_bounded(
             visit(operand)
         }
         ExpressionKind::Binary { left, right, .. } => visit(left) && visit(right),
+        ExpressionKind::InterpolatedString(parts) => parts.iter().all(|part| match part {
+            StringPart::Literal(..) => true,
+            StringPart::Expression(value) => visit(value),
+            StringPart::DollarCurly(..) => false,
+        }),
         ExpressionKind::Call {
             callee, arguments, ..
         } if allow_calls_and_branches => visit(callee) && visit_arguments(arguments, &mut visit),
