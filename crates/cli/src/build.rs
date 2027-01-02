@@ -495,8 +495,12 @@ fn execute(options: BuildOptions) -> Result<ExitCode, String> {
                 |h, i| counts.get(&(h, i)).copied().unwrap_or_default(),
                 options.explain,
             )?;
-            phera_aot::package::stamp(out.as_file())
-                .map_err(|e| format!("cannot mark native package: {e}"))?;
+            phera_aot::package::stamp(
+                out.as_file(),
+                input.runtime_abi_hash,
+                crate::package_platform(),
+            )
+            .map_err(|e| format!("cannot mark native package: {e}"))?;
             out.as_file()
                 .set_permissions(fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;

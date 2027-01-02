@@ -3088,6 +3088,7 @@ dependencies = [
  "hyper-util",
  "mimalloc",
  "nix",
+ "pcre2",
  "phera-analyzer",
  "phera-aot",
  "phera-bytecode",
