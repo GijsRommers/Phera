@@ -141,9 +141,7 @@ impl<'a> Machine<'a> {
         let mut ip = 0;
         loop {
             let instruction = {
-                let Some(ref mut slots) = self.registers.window_at(frame.base()) else {
-                    return BodyEnd::Left(Step::Switched(ip));
-                };
+                let slots = &mut self.registers.window_at(frame.base());
                 loop {
                     let Some(instruction) = stream.get(ip) else {
                         return BodyEnd::Left(Step::Switched(ip));

@@ -40,6 +40,22 @@ pub(crate) fn duplicate(value: &Value) -> Value {
     value.duplicate()
 }
 
+/// A copy of what a register holds, of the value behind it if that is a PHP
+/// reference. Without a guard on the way: most registers hold the value.
+#[inline(always)]
+fn duplicate_held(value: &Value) -> Value {
+    match value {
+        Value::Reference(cell) => duplicate_referred(cell),
+        value => duplicate(value),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn duplicate_referred(cell: &Shared<std::cell::RefCell<Value>>) -> Value {
+    duplicate(&cell.borrow())
+}
+
 #[inline(always)]
 pub(crate) fn store_integer<const GUARDED: bool, const FIXED: bool>(
     slots: &mut Tail<'_, FIXED>,
@@ -122,6 +138,27 @@ pub(crate) fn write_slot(slot: &mut Option<Value>, value: Option<Value>) {
         std::mem::forget(std::mem::replace(slot, value));
     } else {
         *slot = value;
+    }
+}
+
+/// [`write_slot`], and what the interpreter loop has to know about the value
+/// that was there: whether releasing it may have queued a destructor.
+#[inline(always)]
+pub(crate) fn overwrite_slot<const GUARDED: bool>(
+    slot: &mut Option<Value>,
+    value: Option<Value>,
+) -> ScalarStep {
+    // Asked first: most registers hold nothing that has to be released, and
+    // then there is nothing else to ask.
+    if holds_plain(slot) {
+        std::mem::forget(std::mem::replace(slot, value));
+        return ScalarStep::Complete;
+    }
+    let frees = GUARDED && frees_on_drop(slot);
+    *slot = value;
+    match frees {
+        true => ScalarStep::Released,
+        false => ScalarStep::Complete,
     }
 }
 
@@ -347,7 +384,7 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             let Some(Some(value)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
-            let value = duplicate(&value.deref());
+            let value = duplicate_held(value);
             store::<GUARDED, _>(slots, dst, value)
         }
         Instruction::Assign { local, src } => {
@@ -362,7 +399,7 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             let Some(Some(value)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
-            let value = duplicate(&value.deref());
+            let value = duplicate_held(value);
             store::<GUARDED, _>(slots, local, value)
         }
         // A temporary read once moves into the local: no copy now, and no
@@ -374,7 +411,7 @@ pub(crate) fn scalar_step_with_reads<const GUARDED: bool, const FIXED: bool>(
             let Some(Some(value)) = operand.as_deref() else {
                 return ScalarStep::Fallback;
             };
-            let value = duplicate(&value.deref());
+            let value = duplicate_held(value);
             let Some(array) = slots.array_mut(local) else {
                 return ScalarStep::Fallback;
             };

@@ -28,7 +28,7 @@
 use phera_value::Shared;
 
 use phera_bytecode::{
-    FetchMode, IncDec, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
+    FetchMode, IncDec, Instruction, NameId, PathBase, PathId, Reg, Step as PathStep, TypeMask,
 };
 use phera_value::{ArrayKey, Object, SlotRead, StrRef, Value};
 
@@ -684,55 +684,67 @@ impl Machine<'_> {
     }
 
     #[inline(always)]
-    pub(super) fn fast_frame_scope(&self, frame: crate::calls::frame::Frame) -> u32 {
+    pub(super) fn fast_frame_scope(&self, frame: Frame) -> u32 {
+        self.scope_bits_of(frame, self.code.facts(frame.function))
+    }
+
+    /// [`Self::fast_frame_scope`] with the facts of `frame`'s function.
+    #[inline(always)]
+    fn scope_bits_of(&self, frame: Frame, facts: &FunctionFacts) -> u32 {
         match frame.kind() {
             CallKind::Function => PropSite::NO_SCOPE,
-            CallKind::Method | CallKind::Constructor => {
-                PropSite::scope_bits(self.code.facts(frame.function).class())
-            }
+            CallKind::Method | CallKind::Constructor => PropSite::scope_bits(facts.class()),
             CallKind::Closure => PropSite::scope_bits(self.closure_scope(frame)),
         }
     }
 
     /// Fast out-of-line `FetchProp`: the path's site from the file's flat
     /// `prop_sites`, then the slot (zero `this_and_window_at`, zero
-    /// `function_parts`, zero `PropertyTable` probe on hit).
+    /// `function_parts`, zero `PropertyTable` probe on hit). `facts` is what
+    /// the loop knows of the running function.
     #[inline(never)]
     pub(crate) fn fetch_prop_fast<const GUARDED: bool>(
         &mut self,
+        instruction: &Instruction,
         position: &Position,
-        dst: Reg,
-        object_reg: Reg,
-        path: PathId,
-        mode: FetchMode,
-        is_this: bool,
+        facts: &FunctionFacts,
     ) -> Step {
-        let position = *position;
-        let Some(site_cell) = self.prop_site(position.frame.function, path) else {
-            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+        let Instruction::FetchProp {
+            dst,
+            object: object_reg,
+            path,
+            mode,
+            is_this,
+        } = *instruction
+        else {
+            return Step::Slow;
+        };
+        let code = self.code;
+        let Some(site_cell) = code.unit_cache(facts).prop_site(facts, path) else {
+            return self.fill_and_fetch_prop::<GUARDED>(*position, dst, path, mode);
         };
         let base = position.frame.base();
         let receiver_idx = if is_this {
             if position.frame.kind() == CallKind::Function {
-                return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+                return self.fill_and_fetch_prop::<GUARDED>(*position, dst, path, mode);
             }
             base - 1
         } else {
             base + object_reg.index()
         };
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
-            return self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode);
+            return self.fill_and_fetch_prop::<GUARDED>(*position, dst, path, mode);
         };
         let site = site_cell.get();
-        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_READABLE;
+        let expected = self.scope_bits_of(position.frame, facts) | PropSite::PROP_READABLE;
         if site.class != SiteRecord::address(&object.class)
             || (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_READABLE)) != expected
             || (self.classes.has_lazy_objects && object.lazy().is_some())
         {
             return match site.is_magic() {
-                true => self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode),
+                true => self.fill_and_fetch_prop::<GUARDED>(*position, dst, path, mode),
                 false => {
-                    self.fetch_prop_past_site::<GUARDED>(position, dst, path, mode, receiver_idx)
+                    self.fetch_prop_past_site::<GUARDED>(*position, dst, path, mode, receiver_idx)
                 }
             };
         }
@@ -755,7 +767,7 @@ impl Machine<'_> {
                 }
             }
         }
-        self.fill_and_fetch_prop::<GUARDED>(position, dst, path, mode)
+        self.fill_and_fetch_prop::<GUARDED>(*position, dst, path, mode)
     }
 
     /// Stores what a property's slot gave in register `destination` of the
@@ -895,44 +907,51 @@ impl Machine<'_> {
     #[inline(never)]
     pub(crate) fn assign_prop_fast<const GUARDED: bool>(
         &mut self,
+        instruction: &Instruction,
         position: &Position,
-        object_reg: Reg,
-        src: Reg,
-        path: PathId,
-        is_this: bool,
+        facts: &FunctionFacts,
     ) -> Step {
-        let position = *position;
-        let Some(site_cell) = self.prop_site(position.frame.function, path) else {
-            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+        let Instruction::AssignProp {
+            object: object_reg,
+            src,
+            path,
+            is_this,
+        } = *instruction
+        else {
+            return Step::Slow;
+        };
+        let code = self.code;
+        let Some(site_cell) = code.unit_cache(facts).prop_site(facts, path) else {
+            return self.fill_and_assign_prop::<GUARDED>(*position, path, src);
         };
         let base = position.frame.base();
         let receiver_idx = if is_this {
             if position.frame.kind() == CallKind::Function {
-                return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+                return self.fill_and_assign_prop::<GUARDED>(*position, path, src);
             }
             base - 1
         } else {
             base + object_reg.index()
         };
         let Some(Some(Value::Object(object))) = self.registers.stored_at(receiver_idx) else {
-            return self.fill_and_assign_prop::<GUARDED>(position, path, src);
+            return self.fill_and_assign_prop::<GUARDED>(*position, path, src);
         };
         let site = site_cell.get();
-        let expected = self.fast_frame_scope(position.frame) | PropSite::PROP_WRITABLE;
+        let expected = self.scope_bits_of(position.frame, facts) | PropSite::PROP_WRITABLE;
         if site.class != SiteRecord::address(&object.class)
             || (site.scope_flags & (PropSite::SCOPE_MASK | PropSite::PROP_WRITABLE)) != expected
             || (self.classes.has_lazy_objects && object.lazy().is_some())
         {
-            return self.assign_prop_past_site::<GUARDED>(position, path, src, receiver_idx);
+            return self.assign_prop_past_site::<GUARDED>(*position, path, src, receiver_idx);
         }
         let operand = self.registers.slot_at(base + src.index());
         let Some(Some(source_val)) = operand.as_deref() else {
-            return self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src));
+            return self.assign_prop_at_site::<GUARDED>(*position, path, (receiver_idx, src));
         };
         if assign_through_site::<GUARDED>(object, source_val, site) != ScalarStep::Fallback {
             return Step::Done(position.ip);
         }
-        self.assign_prop_at_site::<GUARDED>(position, path, (receiver_idx, src))
+        self.assign_prop_at_site::<GUARDED>(*position, path, (receiver_idx, src))
     }
 
     /// `AssignProp` to the object in register `receiver` when the property has
@@ -1388,14 +1407,51 @@ impl Machine<'_> {
     #[inline(never)]
     pub(super) fn fetch_path<const GUARDED: bool>(
         &mut self,
-        instruction: &phera_bytecode::Instruction,
+        instruction: &Instruction,
         position: &Position,
-        (destination, path, mode): (Reg, PathId, FetchMode),
+        facts: &FunctionFacts,
     ) -> Step {
-        let facts = self.code.facts(position.frame.function);
-        let Some(path_body) = self.code.path(facts, path) else {
+        let Instruction::Fetch { dst, path, mode } = *instruction else {
             return Step::Slow;
         };
+        let read = (dst, path, mode);
+        match self.code.short_path(facts, path) {
+            Some(path) => self.fetch_from::<GUARDED>(instruction, position, facts, path, read),
+            None => self.fetch_long_path::<GUARDED>(instruction, position, facts, read),
+        }
+    }
+
+    /// [`Machine::fetch_path`] of a path with many steps.
+    #[cold]
+    #[inline(never)]
+    fn fetch_long_path<const GUARDED: bool>(
+        &mut self,
+        instruction: &Instruction,
+        position: &Position,
+        facts: &FunctionFacts,
+        read: (Reg, PathId, FetchMode),
+    ) -> Step {
+        match self.code.long_path(facts, read.1) {
+            Some(path) => self.fetch_from::<GUARDED>(instruction, position, facts, path, read),
+            None => Step::Slow,
+        }
+    }
+
+    #[inline(always)]
+    fn fetch_from<const GUARDED: bool>(
+        &mut self,
+        instruction: &Instruction,
+        position: &Position,
+        facts: &FunctionFacts,
+        path_body: PathView<'_>,
+        read: (Reg, PathId, FetchMode),
+    ) -> Step {
+        if matches!(path_body.base, PathBase::NamedStaticProperty { .. }) {
+            let step = self.fetch_static_property::<GUARDED>(position, facts, path_body, read);
+            if let Some(step) = step {
+                return step;
+            }
+        }
         if let (
             base @ (PathBase::This { .. } | PathBase::Register(_)),
             [PathStep::Property(_), steps @ ..],
@@ -1404,7 +1460,6 @@ impl Machine<'_> {
         {
             let running = self.running(position, facts);
             let slots = self.registers.frame_mut(position.frame.base());
-            let read = (destination, path, mode);
             let next = property_element_step::<GUARDED, _>(
                 read,
                 (base, steps),
@@ -1439,14 +1494,6 @@ impl Machine<'_> {
         // What the steps below decline is asked for first: a decline costs
         // as much as a read.
         let in_one_walk = match (path_body.base, path_body.steps) {
-            (PathBase::NamedStaticProperty { .. }, _) => {
-                let read = (destination, path, mode);
-                let step = self.fetch_static_property::<GUARDED>(&position, read);
-                if let Some(step) = step {
-                    return step;
-                }
-                false
-            }
             (PathBase::GlobalNamed { .. }, _) => {
                 let step = self.fetch_global::<GUARDED>(position, destination, path_body, mode);
                 if let Some(step) = step {

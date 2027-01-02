@@ -398,7 +398,7 @@ mod tests {
         registers.put_fast(0, Value::Reference(cell.clone()));
         registers.put_fast(2, Value::Int(7));
         let _writer = cell.borrow_mut();
-        let mut slots = registers.window_at(0).unwrap();
+        let mut slots = registers.window_at(0);
         for src in [Reg(0), Reg(1)] {
             assert_eq!(predicate(&mut slots, &[], Predicate::Null(src)), None);
             assert_eq!(
@@ -442,7 +442,7 @@ mod tests {
         let cell = phera_value::Shared::new(std::cell::RefCell::new(Value::Int(1)));
         registers.put_fast(0, Value::Reference(cell.clone()));
         let _writer = cell.borrow_mut();
-        let slots = registers.window_at(0).unwrap();
+        let slots = registers.window_at(0);
         let constants = [Value::interned(b"/"), Value::Int(1)];
         let read = |input| argument(&slots, &constants, input);
         assert!(read(Input::Register(Reg(0))).is_none());

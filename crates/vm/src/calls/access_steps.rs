@@ -201,7 +201,10 @@ impl<'a> Machine<'a> {
     /// What the steps need of the frame at `position`, whose function has
     /// `facts`.
     #[inline(always)]
-    pub(super) fn running(&self, position: &Position, facts: &'a FunctionFacts) -> Running<'a> {
+    pub(super) fn running<'f>(&self, position: &Position, facts: &'f FunctionFacts) -> Running<'f>
+    where
+        'a: 'f,
+    {
         Running {
             code: self.code,
             facts,

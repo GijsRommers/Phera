@@ -919,12 +919,7 @@ impl<'a> Machine<'a> {
             }
             'frames: loop {
                 let op = {
-                    let Some(ref mut slots) = self.registers.window_at(position.frame.base())
-                    else {
-                        self.work = work;
-                        self.publish(ip);
-                        return LoopExit::Invalid;
-                    };
+                    let slots = &mut self.registers.window_at(position.frame.base());
                     loop {
                         let Some(current) = stream.get(ip) else {
                             self.work = work;
@@ -2223,19 +2218,12 @@ impl<'a> Machine<'a> {
                 *work = self.work;
                 step
             }
-            Instruction::FetchProp {
-                dst,
-                object,
-                path,
-                mode,
-                is_this,
-            } => self.fetch_prop_fast::<GUARDED>(position, dst, object, path, mode, is_this),
-            Instruction::AssignProp {
-                object,
-                src,
-                path,
-                is_this,
-            } => self.assign_prop_fast::<GUARDED>(position, object, src, path, is_this),
+            Instruction::FetchProp { .. } => {
+                self.fetch_prop_fast::<GUARDED>(instruction, position, facts)
+            }
+            Instruction::AssignProp { .. } => {
+                self.assign_prop_fast::<GUARDED>(instruction, position, facts)
+            }
             Instruction::IncDecProp {
                 dst,
                 object,
@@ -2250,9 +2238,7 @@ impl<'a> Machine<'a> {
                 mode,
                 ..
             } => self.fetch_index::<GUARDED>(position, (dst, base, index, mode)),
-            Instruction::Fetch { dst, path, mode } => {
-                self.fetch_path::<GUARDED>(instruction, position, (dst, path, mode))
-            }
+            Instruction::Fetch { .. } => self.fetch_path::<GUARDED>(instruction, position, facts),
             Instruction::CallDirect {
                 function,
                 args,
