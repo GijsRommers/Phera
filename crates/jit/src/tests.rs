@@ -715,6 +715,7 @@ fn counted_getter_owner_transfers_once_and_drops_on_decline() {
     let mut result = None;
     Exit {
         left: None,
+        pending_loop: None,
         predicate: false,
         counter: None,
         append: None,
@@ -882,6 +883,7 @@ fn snapshot_consumes_only_completed_rounds_and_counts_backedges() {
     let mut out = [None, None, None];
     Exit {
         left: None,
+        pending_loop: None,
         predicate: false,
         counter: None,
         append: None,
@@ -1011,6 +1013,7 @@ fn counted_length_and_truth_survive_nonzero_owner_index() {
     let mut out = [None, None, None];
     Exit {
         left: None,
+        pending_loop: None,
         predicate: false,
         counter: None,
         append: None,

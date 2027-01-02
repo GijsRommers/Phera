@@ -464,3 +464,20 @@ fn native_loops_agree_with_php(file: &str, native: &[&str]) {
         }
     }
 }
+
+#[test]
+fn native_array_loops_agree_with_php() {
+    native_loops_agree_with_php(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/jit/arrays.php"
+        ),
+        &[
+            "array_transfer",
+            "array_presence",
+            "array_properties",
+            "array_string_keys",
+            "array_resume",
+        ],
+    );
+}

@@ -26,6 +26,16 @@ impl Host for Vm {
     fn register(&self, register: Reg) -> Option<&Value> {
         self.registers[register.index()].as_ref()
     }
+    fn can_mutate_arrays(&self) -> bool {
+        true
+    }
+    fn take_array(&mut self, register: Reg) -> Option<Shared<PhpArray>> {
+        let slot = self.registers.get_mut(register.index())?;
+        if let Some(Value::Array(array)) = slot {
+            return Some(std::mem::replace(array, PhpArray::empty_rc()));
+        }
+        None
+    }
     fn constant(&self, _: u32, _: ConstId) -> Option<&Value> {
         None
     }
@@ -62,7 +72,7 @@ impl Host for Vm {
     fn next_ids(&self, _: &mut [u64]) -> bool {
         false
     }
-    fn only_counts(&self, _: usize) -> bool {
+    fn has_loop_kernel(&self, _: usize) -> bool {
         false
     }
     fn means_builtin(&self, _: u32, _: usize) -> bool {
@@ -175,7 +185,7 @@ fn ways_that_differ_in_a_dead_temporary_come_together() {
     code.splice(1..1, [odd, unless]);
     vm.functions[0].instructions = code.into();
     let (found, native) = build(&vm, 1, true, false).unwrap();
-    let left = found.run(&native, &vm, 1, 10_000).unwrap();
+    let left = found.run(&native, &mut vm, 1, 10_000).unwrap();
     assert_eq!(left.ip, 9);
     store(&mut vm, left);
     assert_eq!((int(&vm, 0), int(&vm, 1)), (3 * 50 * 50 + 2 * 99 * 50, 100));
@@ -275,7 +285,7 @@ fn slices_add_up() {
     assert_eq!((found.round, found.depth), (3, 1));
     let mut slices = 0;
     loop {
-        let left = found.run(&native, &vm, 1, 20).unwrap();
+        let left = found.run(&native, &mut vm, 1, 20).unwrap();
         let (ip, work) = (left.ip, left.work);
         store(&mut vm, left);
         slices += 1;
@@ -289,7 +299,7 @@ fn slices_add_up() {
     assert!(slices > 10);
     // A limit below one round is spent without starting it.
     vm.registers[1] = Some(Value::Int(0));
-    let left = found.run(&native, &vm, 1, 3).unwrap();
+    let left = found.run(&native, &mut vm, 1, 3).unwrap();
     assert_eq!((left.ip, left.work, left.registers.len()), (1, 3, 0));
 }
 
@@ -312,7 +322,7 @@ fn a_failed_call_is_not_begun() {
     let grow = |by| step(BinaryOp::Add, 0, 0, by);
     vm.functions[2] = function(2, vec![grow(7), grow(i32::MAX), low_bit, end]);
     let (found, native) = build(&vm, 1, true, false).unwrap();
-    let left = found.run(&native, &vm, 1, 1000).unwrap();
+    let left = found.run(&native, &mut vm, 1, 1000).unwrap();
     // Three for each complete round, and one for the call that is done.
     assert_eq!((left.ip, left.work), (3, 4 * 3 + 1));
     store(&mut vm, left);
@@ -325,31 +335,31 @@ fn a_failed_call_is_not_begun() {
 fn another_vm_state_is_refused() {
     let mut vm = vm(Value::Int(0), 100);
     let (found, native) = build(&vm, 1, true, false).unwrap();
-    let runs = |vm: &Vm| found.run(&native, vm, 1, 1000).is_some();
-    assert!(runs(&vm));
+    let runs = |vm: &mut Vm| found.run(&native, vm, 1, 1000).is_some();
+    assert!(runs(&mut vm));
     vm.registers[0] = Some(Value::Float(0.5));
-    assert!(!runs(&vm));
+    assert!(!runs(&mut vm));
     vm.registers[0] = Some(Value::Int(0));
     // The same function, and then another one behind the same call.
     vm.reaches[1] = 1;
-    assert!(!runs(&vm));
+    assert!(!runs(&mut vm));
     vm.reaches[1] = 2;
     vm.frames_left = 0;
-    assert!(!runs(&vm));
+    assert!(!runs(&mut vm));
     vm.frames_left = 1;
     // Something that goes when the loop writes the register.
     vm.registers[3] = Some(Value::Array(Default::default()));
-    assert!(!runs(&vm));
+    assert!(!runs(&mut vm));
     vm.registers[3] = None;
-    assert!(runs(&vm));
+    assert!(runs(&mut vm));
 }
 
 /// The code of a callee is not freed while native code is made for it.
 #[test]
 fn callees_stay_alive() {
-    let vm = vm(Value::Float(0.5), 10);
+    let mut vm = vm(Value::Float(0.5), 10);
     let (found, native) = build(&vm, 1, true, false).unwrap();
-    let left = found.run(&native, &vm, 1, 1000).unwrap();
+    let left = found.run(&native, &mut vm, 1, 1000).unwrap();
     assert_eq!(left.ip, 7);
     let address = vm.functions[1].instructions.as_ptr();
     drop(vm);
@@ -385,7 +395,7 @@ fn a_loop_without_calls_is_taken_too() {
     vm.functions[0] = function(5, vec![I::Nop, sum, add(1, 1, 1), below(2, 1), end]);
     assert!(may_take(&vm.functions[0], 1));
     let (found, native) = build(&vm, 1, true, false).unwrap();
-    let left = found.run(&native, &vm, 1, 1000).unwrap();
+    let left = found.run(&native, &mut vm, 1, 1000).unwrap();
     assert_eq!((left.ip, left.work), (4, 99));
     store(&mut vm, left);
     assert_eq!((int(&vm, 0), int(&vm, 1)), (99 * 50, 100));
@@ -412,7 +422,160 @@ fn a_function_in_a_namespace_has_to_mean_the_same_at_each_entry() {
     assert!(build(&vm, 1, true, false).is_none());
     vm.built_in = true;
     let (found, native) = build(&vm, 1, true, false).unwrap();
-    assert!(found.run(&native, &vm, 1, 1000).is_some());
+    assert!(found.run(&native, &mut vm, 1, 1000).is_some());
     vm.built_in = false;
-    assert!(found.run(&native, &vm, 1, 1000).is_none());
+    assert!(found.run(&native, &mut vm, 1, 1000).is_none());
+}
+
+#[test]
+fn packed_array_reads_and_writes_keep_cow_intact() {
+    use phera_bytecode::{FetchMode, Path, PathBase, Step};
+    use phera_value::PhpArray;
+
+    let mut arr_a = PhpArray::new();
+    let mut arr_b = PhpArray::new();
+    for i in 0..20i64 {
+        let _ = arr_a.push(Value::Int(i * 10));
+        let _ = arr_b.push(Value::Int(i));
+    }
+    let shared_a: Shared<PhpArray> = Shared::new(arr_a);
+    let snap_a = shared_a.clone();
+    assert_eq!(Shared::strong_count(&shared_a), 2);
+
+    // Loop: for (; $i < $n; $i++) { $a[$i] = $b[$i] + 1; }
+    // r0 = $a, r1 = $b, r2 = $i, r3 = $n, r4 = tmp_val, r5 = tmp_sum
+    let mut main = function(
+        6,
+        vec![
+            I::Nop,
+            I::FetchIndex {
+                dst: Reg(4),
+                base: Reg(1),
+                index: Reg(2),
+                path: PathId(0),
+                mode: FetchMode::Read,
+            },
+            I::BinaryInt {
+                op: BinaryOp::Add,
+                dst: Reg(5),
+                lhs: Reg(4),
+                rhs: 1,
+            },
+            I::AssignPath {
+                path: PathId(1),
+                src: Reg(5),
+            },
+            I::Clear { reg: Reg(4) },
+            I::Clear { reg: Reg(5) },
+            I::BinaryInt {
+                op: BinaryOp::Add,
+                dst: Reg(2),
+                lhs: Reg(2),
+                rhs: 1,
+            },
+            I::BinaryBranchIf {
+                op: BinaryOp::Less,
+                lhs: Reg(2),
+                rhs: Reg(3),
+                target: Target(1),
+            },
+            I::Return { src: Reg(2) },
+        ],
+    );
+    main.locals = vec![NameId(0), NameId(1), NameId(2), NameId(3)];
+    main.paths = vec![
+        Path {
+            base: PathBase::Register(Reg(1)),
+            steps: vec![Step::Index(Reg(2))],
+        },
+        Path {
+            base: PathBase::Register(Reg(0)),
+            steps: vec![Step::Index(Reg(2))],
+        },
+    ];
+
+    let mut vm = Vm {
+        functions: vec![main],
+        registers: vec![
+            Some(Value::Array(shared_a)),
+            Some(Value::Array(Shared::new(arr_b))),
+            Some(Value::Int(0)),
+            Some(Value::Int(20)),
+            None,
+            None,
+        ],
+        reaches: vec![],
+        frames_left: 1,
+        built_in: true,
+    };
+    let (found, native) = build(&vm, 1, true, false).unwrap();
+    assert!(may_take(&vm.functions[0], 1));
+    assert!(found.mutates_arrays());
+    // Exhaust a slice, then finish without separating the destination again.
+    let left = found.run(&native, &mut vm, 1, 6).unwrap();
+    assert_eq!((left.ip, left.work), (1, 6));
+    store(&mut vm, left);
+    let Some(Value::Array(part)) = &vm.registers[0] else {
+        panic!()
+    };
+    assert!(!Shared::ptr_eq(part, &snap_a));
+    let address = Shared::as_ptr(part);
+    let left = found.run(&native, &mut vm, 1, 1000).unwrap();
+    assert_eq!(left.ip, 8);
+    store(&mut vm, left);
+    assert_eq!(int(&vm, 2), 20);
+    // The original owner must still see every old value.
+    let Some(Value::Array(updated)) = &vm.registers[0] else {
+        panic!("expected array in r0");
+    };
+    assert_eq!(Shared::as_ptr(updated), address);
+    for i in 0..20i64 {
+        assert_eq!(updated.get_int(i), Some(&Value::Int(i + 1)));
+        assert_eq!(snap_a.get_int(i), Some(&Value::Int(i * 10)));
+    }
+
+    // Change the next input after compilation. A miss at the first key
+    // returns both the same IP and the untouched shared destination.
+    vm.registers[0] = Some(Value::Array(snap_a.clone()));
+    vm.registers[2] = Some(Value::Int(0));
+    let Some(Value::Array(source)) = &mut vm.registers[1] else {
+        panic!()
+    };
+    PhpArray::separate(source).insert_int(0, Value::Null);
+    let left = found.run(&native, &mut vm, 1, 1000).unwrap();
+    assert_eq!((left.ip, left.work), (1, 0));
+    store(&mut vm, left);
+    let Some(Value::Array(untouched)) = &vm.registers[0] else {
+        panic!()
+    };
+    assert!(Shared::ptr_eq(untouched, &snap_a));
+
+    // Overflow exits at the addition with the fetched value still in r4.
+    let Some(Value::Array(source)) = &mut vm.registers[1] else {
+        panic!()
+    };
+    PhpArray::separate(source).insert_int(0, Value::Int(0));
+    PhpArray::separate(source).insert_int(7, Value::Int(i64::MAX));
+    let left = found.run(&native, &mut vm, 1, 1000).unwrap();
+    assert_eq!((left.ip, left.work), (2, 7));
+    store(&mut vm, left);
+    assert_eq!((int(&vm, 2), int(&vm, 4)), (7, i64::MAX));
+    let Some(Value::Array(part)) = &vm.registers[0] else {
+        panic!()
+    };
+    assert_eq!(part.get_int(6), Some(&Value::Int(7)));
+    assert_eq!(part.get_int(7), Some(&Value::Int(70)));
+}
+
+#[test]
+fn declined_second_array_returns_the_first_owner() {
+    let mut vm = vm(Value::Array(Shared::new(PhpArray::new())), 1);
+    let mut arrays = Arrays::default();
+    assert!(!arrays.take_mutables(0b11, &mut vm));
+    let mut left = Left::default();
+    arrays.restore(&mut left.registers);
+    assert_eq!(left.registers.len(), 1);
+    store(&mut vm, left);
+    assert!(matches!(vm.registers[0], Some(Value::Array(_))));
+    assert_eq!(int(&vm, 1), 0);
 }

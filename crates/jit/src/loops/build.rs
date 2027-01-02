@@ -2,6 +2,8 @@
 //! that knows the kind of every value. There are two walks: the first one
 //! finds out what the loop reads and writes.
 
+mod arrays;
+
 use cranelift_codegen::ir::{
     Block, Function as Clif, InstBuilder, MemFlagsData, UserFuncName, Value as Word,
     condcodes::{FloatCC, IntCC},
@@ -10,15 +12,27 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use phera_bytecode::{
-    BinaryOp as Op, BuiltinUnary, CallResult, CastKind, Function, IncDec, Instruction as I,
-    PathBase, PathId, Reg, SiteArgument, Step, Target, TypeMask, UnaryOp,
+    BinaryOp as Op, BuiltinUnary, CallResult, CastKind, FetchMode, Function, IncDec,
+    Instruction as I, NameId, PathBase, PathId, Reg, SiteArgument, Step, Target, TypeMask, UnaryOp,
 };
 use phera_value::Value;
 
 use super::super::native::LoopCode;
+use super::array::ArrayOp;
 use super::temporaries::read_later;
 use super::text::Ask;
 use super::*;
+
+/// Compile-time constant hint for a register, used only to pick the initial
+/// specialization kind of array reads inside inlined callees (never relied on
+/// for soundness — every array read still guards its runtime result).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstVal {
+    Int(i64),
+    Bool(bool),
+    Const(u32, ConstId),
+    ArrayCell(u8),
+}
 
 /// A value and what is known about it. Kinds without a word have none.
 #[derive(Clone, Copy)]
@@ -71,6 +85,8 @@ struct Prepared {
 struct State {
     /// The cells, then the registers of the callees, the outermost first.
     kinds: Vec<Slot>,
+    /// Optional compile-time constant hints parallel to `kinds`.
+    consts: Vec<Option<ConstVal>>,
     /// By the number in [`Kind::Made`].
     made: Objects,
     /// How many of the next ids are left. A new object takes the last one.
@@ -199,6 +215,9 @@ struct Walk<'h, 'c> {
     second_ways: Vec<usize>,
     /// Where two ways did not agree.
     differs: Vec<usize>,
+    /// Depth-0 array registers copied into another register or sent to a callee
+    /// (must remain disjoint from `found.mutated_arrays` to preserve CoW).
+    copied_arrays: u64,
 }
 
 /// What a walk found out.
@@ -353,6 +372,12 @@ fn is_known(op: &I) -> bool {
                 | I::New { .. }
                 | I::FetchThis { .. }
                 | I::FetchProp { .. }
+                | I::FetchIndex { .. }
+                | I::Fetch { .. }
+                | I::AssignPath { .. }
+                | I::AssignPathFromLocal { .. }
+                | I::AppendLocal { .. }
+                | I::IncDecPath { .. }
                 | I::AssignProp { .. }
                 | I::AssignOpPath { .. }
                 | I::IncDecProp { .. }
@@ -414,7 +439,7 @@ pub(in super::super) fn build(
     trace: bool,
 ) -> Option<(Loop, LoopCode)> {
     let (_, body) = host.running();
-    if usize::from(body.registers) > REGISTERS || host.only_counts(ip) {
+    if usize::from(body.registers) > REGISTERS || host.has_loop_kernel(ip) {
         return None;
     }
     let end = end_of(body, ip)?;
@@ -475,6 +500,16 @@ pub(in super::super) fn build(
         carry = carried_on;
     }
     let plan = plan?;
+    // Element helpers read live slots. An object in an array can also be
+    // held in a register whose property writes are deferred until exit.
+    if plan.writes >> REGISTERS != 0
+        && plan
+            .proofs
+            .iter()
+            .any(|proof| matches!(proof, Proof::ElementProperty { .. }))
+    {
+        return None;
+    }
     if whole && !plan.complete {
         return None;
     }
@@ -538,6 +573,7 @@ fn walk(
     let (made, made_before) = (of_objects(), of_objects());
     let mut state = State {
         kinds: vec![None; CELLS],
+        consts: vec![None; CELLS],
         made: vec![None; MADE],
         ids: MADE - carry.len(),
         prepared: Vec::new(),
@@ -546,7 +582,7 @@ fn walk(
     };
     let mut load = |kind: Kind, (int, float): (Variable, Variable), at: usize| {
         let (ty, variable) = match kind {
-            Kind::Bool | Kind::Int | Kind::Text => (I64, int),
+            Kind::Bool | Kind::Int | Kind::Text | Kind::Array => (I64, int),
             Kind::Float => (F64, float),
             _ => return,
         };
@@ -619,6 +655,7 @@ fn walk(
             fields: Vec::new(),
             reads: Vec::new(),
             writes: 0,
+            mutated_arrays: 0,
             later: [None; CELLS],
             exits: Vec::new(),
             depth: 0,
@@ -639,6 +676,7 @@ fn walk(
         refusals: Vec::new(),
         second_ways: second_ways.to_vec(),
         differs: Vec::new(),
+        copied_arrays: 0,
     };
     let this = walk.object(Source::This).map(Kind::Object);
     let frame = Frame {
@@ -661,7 +699,8 @@ impl<'h> Walk<'h, '_> {
         let code = &frame.body.instructions;
         let mut joins: Vec<Option<Join>> = (start..end).map(|_| None).collect();
         let mut live = true;
-        for ip in start..end {
+        let mut ips = start..end;
+        while let Some(ip) = ips.next() {
             if let Some(mut join) = joins[ip - start].take() {
                 if live {
                     self.jump_to(&mut join, ip, frame.depth);
@@ -680,7 +719,16 @@ impl<'h> Walk<'h, '_> {
                 return None;
             }
             let before = self.state.clone();
-            let next = match self.step(frame, ip, code[ip]) {
+            let step = if ip + 1 < end
+                && joins[ip + 1 - start].is_none()
+                && let Some(branch) = self.isset_branch(frame, ip)
+            {
+                ips.next();
+                branch
+            } else {
+                self.step(frame, ip, code[ip])
+            };
+            let next = match step {
                 Ok(next) => next,
                 Err(Refused::Here) => {
                     let (name, op) = (&frame.body.name, code[ip]);
@@ -809,8 +857,12 @@ impl<'h> Walk<'h, '_> {
     /// become empty: all of them, or the ones that `other` has something else in.
     fn drop_temporaries(&mut self, mut other: Option<&mut State>, target: usize) {
         let (_, body) = self.host.running();
-        let plain =
-            |slot: Slot| !matches!(slot, Some(Kind::Object(_) | Kind::Made(_) | Kind::Other));
+        let plain = |slot: Slot| {
+            !matches!(
+                slot,
+                Some(Kind::Object(_) | Kind::Made(_) | Kind::Array | Kind::Other)
+            )
+        };
         for cell in body.locals.len()..body.registers.into() {
             let now = self.state.kinds[cell];
             let there = other.as_ref().map(|other| other.kinds[cell]);
@@ -822,8 +874,10 @@ impl<'h> Walk<'h, '_> {
                 continue;
             }
             self.state.kinds[cell] = Some(Kind::Empty);
+            self.state.consts[cell] = None;
             if let Some(other) = &mut other {
                 other.kinds[cell] = Some(Kind::Empty);
+                other.consts[cell] = None;
             }
         }
     }
@@ -919,6 +973,9 @@ impl<'h> Walk<'h, '_> {
         }
         state.calls = state.calls.max(self.state.calls);
         for cell in 0..state.kinds.len() {
+            if state.consts[cell] != self.state.consts[cell] {
+                state.consts[cell] = None;
+            }
             let (a, b) = (state.kinds[cell], self.state.kinds[cell]);
             if a == b || matches!(a, Some(Kind::Made(_))) {
                 continue;
@@ -929,6 +986,8 @@ impl<'h> Walk<'h, '_> {
                 {
                     Some(kind)
                 }
+                (Some(Kind::Text), Some(Kind::StagedText(s)))
+                | (Some(Kind::StagedText(s)), Some(Kind::Text)) => Some(Kind::StagedText(s)),
                 // Registers of a callee are never seen outside. This one is
                 // of no use any more, unless something reads it after all.
                 _ if cell >= CELLS && depth > 0 => Some(Kind::Other),
@@ -967,6 +1026,17 @@ impl<'h> Walk<'h, '_> {
     /// The end of a round.
     fn round(&mut self) {
         self.drop_temporaries(None, self.start);
+        // A staged slot can be reused on the next round. No exit (including
+        // rewinding a call) may still need the old contents at that point.
+        if self
+            .state
+            .kinds
+            .iter()
+            .any(|kind| matches!(kind, Some(Kind::Staged(_) | Kind::StagedText(_))))
+        {
+            self.leave(self.start);
+            return;
+        }
         let (carry, renames) = self.carry();
         let same = carry == self.carry;
         self.carried_on.get_or_insert(carry);
@@ -1168,7 +1238,9 @@ impl<'h> Walk<'h, '_> {
         Ok(Known {
             kind,
             word: match kind {
-                Kind::Bool | Kind::Int | Kind::Text => Some(self.b.use_var(int)),
+                Kind::Bool | Kind::Int | Kind::Text | Kind::Array | Kind::StagedText(_) => {
+                    Some(self.b.use_var(int))
+                }
                 Kind::Float => Some(self.b.use_var(float)),
                 Kind::Other => return Err(Refused::Here),
                 _ => None,
@@ -1223,6 +1295,7 @@ impl<'h> Walk<'h, '_> {
     fn set(&mut self, cell: usize, value: Known) {
         self.hold(value.kind);
         self.define(self.now[cell], value);
+        self.state.consts[cell] = None;
         let old = self.state.kinds[cell].replace(value.kind);
         if let Some(old) = old {
             self.release(old);
@@ -1322,7 +1395,7 @@ impl<'h> Walk<'h, '_> {
         for (word, text) in words.iter_mut().zip(texts) {
             *word = text
                 .word
-                .filter(|_| text.kind == Kind::Text)
+                .filter(|_| text.kind.is_text())
                 .ok_or(Refused::Here)?;
         }
         Ok(ask.emit(&mut self.b, words))
@@ -1350,7 +1423,18 @@ impl<'h> Walk<'h, '_> {
                 let zero = self.b.ins().f64const(0.0);
                 self.b.ins().fcmp(FloatCC::NotEqual, word, zero)
             }
-            (Kind::Text, _) => self.ask(Ask::Truth, [value])?,
+            (Kind::Text | Kind::StagedText(_), _) => self.ask(Ask::Truth, [value])?,
+            (Kind::Array, Some(word)) => ArrayOp::Truth.emit(&mut self.b, [word]),
+            (Kind::Staged(slot), _) => {
+                let ptr = self.staged_ptr(slot);
+                let result = ArrayOp::StagedTruth.emit(&mut self.b, [ptr]);
+                let ok = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, result, 0);
+                self.guard(ok);
+                result
+            }
             _ => return Err(Refused::Here),
         };
         Ok(word)
@@ -1364,9 +1448,10 @@ impl<'h> Walk<'h, '_> {
             Kind::Bool => TypeMask::BOOL,
             Kind::Int => TypeMask::INT,
             Kind::Float => TypeMask::FLOAT,
-            Kind::Text => TypeMask::STRING,
+            Kind::Text | Kind::StagedText(_) => TypeMask::STRING,
+            Kind::Array => TypeMask::ARRAY,
             Kind::Object(_) | Kind::Made(_) => TypeMask::OBJECT,
-            Kind::Empty | Kind::Other => return Err(Refused::Here),
+            Kind::Empty | Kind::Staged(_) | Kind::Other => return Err(Refused::Here),
         };
         if takes.contains(own) {
             return Ok(value);
@@ -1416,6 +1501,9 @@ impl<'h> Walk<'h, '_> {
     }
 
     fn compare(&mut self, op: Op, a: Known, b: Known) -> Answer<Known> {
+        if matches!(a.kind, Kind::Staged(_)) || matches!(b.kind, Kind::Staged(_)) {
+            return Err(Refused::Here);
+        }
         let (ints, floats) = match op {
             Op::Equal | Op::Identical => (IntCC::Equal, FloatCC::Equal),
             Op::NotEqual | Op::NotIdentical => (IntCC::NotEqual, FloatCC::NotEqual),
@@ -1433,7 +1521,8 @@ impl<'h> Walk<'h, '_> {
             ),
             _ if matches!(op, Op::Identical | Op::NotIdentical) => {
                 let same = match (a.kind, b.kind) {
-                    (Kind::Text, Kind::Text) => {
+                    (Kind::Array, Kind::Array) => return Err(Refused::Here),
+                    (ak, bk) if ak.is_text() && bk.is_text() => {
                         let same = self.ask(Ask::Same, [a, b])?;
                         let one = i64::from(op == Op::Identical);
                         self.b.ins().icmp_imm_s(IntCC::Equal, same, one)
@@ -1452,6 +1541,7 @@ impl<'h> Walk<'h, '_> {
                 };
                 return Ok(self.bool(same));
             }
+            (Kind::Array, _) | (_, Kind::Array) => return Err(Refused::Here),
             (Kind::Object(_) | Kind::Made(_), _) if a.kind == b.kind => match op {
                 Op::Equal => return Ok(self.constant(true)),
                 Op::NotEqual => return Ok(self.constant(false)),
@@ -1469,17 +1559,17 @@ impl<'h> Walk<'h, '_> {
                 let (a, b) = (self.float(a)?, self.float(b)?);
                 self.b.ins().fcmp(floats, a, b)
             }
-            (Kind::Text, Kind::Text) => {
+            (ak, bk) if ak.is_text() && bk.is_text() => {
                 let order = self.ask(Ask::Order, [a, b])?;
                 self.b.ins().icmp_imm_s(ints, order, 0)
             }
-            (Kind::Text, Kind::Bool) | (Kind::Bool, Kind::Text) => {
+            (text, Kind::Bool) | (Kind::Bool, text) if text.is_text() => {
                 let (a, b) = (self.truth(a)?, self.truth(b)?);
                 let (a, b) = (self.wide(a), self.wide(b));
                 self.b.ins().icmp(ints, a, b)
             }
             // A number can be compared as a string, and null is the empty one.
-            (Kind::Text, _) | (_, Kind::Text) => return Err(Refused::Here),
+            (ak, bk) if ak.is_text() || bk.is_text() => return Err(Refused::Here),
             // One is a boolean or null: both count as booleans.
             _ => {
                 let (a, b) = (self.truth(a)?, self.truth(b)?);
@@ -1619,6 +1709,21 @@ impl<'h> Walk<'h, '_> {
         let [Step::Property(_)] = whole.steps.as_slice() else {
             return Err(Refused::Here);
         };
+        self.property_first(frame, path, on)
+    }
+
+    /// Resolves the leading `Step::Property(_)` of `path` (whether single-step
+    /// or followed by array indices).
+    fn property_first(
+        &mut self,
+        frame: &Frame<'h>,
+        path: PathId,
+        on: Option<(Reg, bool)>,
+    ) -> Answer<(Place, Option<TypeMask>)> {
+        let whole = &frame.body.paths[path.index()];
+        let [Step::Property(_), ..] = whole.steps.as_slice() else {
+            return Err(Refused::Here);
+        };
         let register = match (on, whole.base) {
             (Some((_, true)), _) | (None, PathBase::This { .. }) => None,
             (Some((register, false)), _) | (None, PathBase::Register(register)) => Some(register),
@@ -1702,7 +1807,10 @@ impl<'h> Walk<'h, '_> {
     /// Stores in a property. Gives the value that is there afterwards.
     fn store(&mut self, (place, takes): (Place, Option<TypeMask>), value: Known) -> Answer<Known> {
         let value = self.fit(value, takes.ok_or(Refused::Here)?)?;
-        if matches!(value.kind, Kind::Object(_) | Kind::Made(_)) {
+        if matches!(
+            value.kind,
+            Kind::Object(_) | Kind::Made(_) | Kind::Array | Kind::Staged(_) | Kind::StagedText(_)
+        ) {
             // It would be alive longer than its register.
             return Err(Refused::Here);
         }
@@ -1825,6 +1933,7 @@ impl<'h> Walk<'h, '_> {
                 self.now.push(pair);
             }
             self.state.kinds.resize(end, Some(Kind::Empty));
+            self.state.consts.resize(end, None);
             self.functions.len() as u8 - 1
         });
         if let Some(this) = this {
@@ -1892,7 +2001,7 @@ impl<'h> Walk<'h, '_> {
                 members: members
                     .into_iter()
                     .map(|(kind, _)| match kind {
-                        Kind::Text => Kind::Other,
+                        Kind::Text | Kind::Array => Kind::Other,
                         kind => kind,
                     })
                     .collect(),
@@ -1904,6 +2013,10 @@ impl<'h> Walk<'h, '_> {
     }
 
     fn send(&mut self, value: Known) -> Answer<()> {
+        self.send_with_const(value, None)
+    }
+
+    fn send_with_const(&mut self, value: Known, hint: Option<ConstVal>) -> Answer<()> {
         let call = self.state.prepared.last_mut().ok_or(Refused::Here)?;
         let index = call.function.ok_or(Refused::Here)?;
         let function = self.functions[usize::from(index)];
@@ -1915,6 +2028,7 @@ impl<'h> Walk<'h, '_> {
         call.sent += 1;
         let value = self.fit_declared(value, takes, (index, parameter), None)?;
         self.set(cell, value);
+        self.state.consts[cell] = hint;
         Ok(())
     }
 
@@ -1966,6 +2080,7 @@ impl<'h> Walk<'h, '_> {
             }
         };
         self.state.kinds.truncate(call.base);
+        self.state.consts.truncate(call.base);
         self.state.calls += 1;
         if frame.depth == 0 && self.state.prepared.is_empty() {
             self.state.rewind = None;
@@ -2047,8 +2162,11 @@ impl<'h> Walk<'h, '_> {
             || planned.fields != self.found.fields
             || !self.goes_round
             || planned.writes != self.found.writes
+            || planned.mutated_arrays != self.found.mutated_arrays
+            || (self.found.mutated_arrays & self.copied_arrays) != 0
+            || (self.found.mutated_arrays & (self.found.writes as u64)) != 0
             || planned.makes != self.found.makes
-            || self.found.reads.len() != planned.reads.len()
+            || self.found.reads != planned.reads
             || self.found.later != planned.later
         {
             return None;
@@ -2109,7 +2227,7 @@ impl<'h> Walk<'h, '_> {
 /// Which of the two variables of a value has its word, if it needs one.
 fn variable(kind: Kind, (int, float): (Variable, Variable)) -> Option<Variable> {
     match kind {
-        Kind::Bool | Kind::Int | Kind::Text => Some(int),
+        Kind::Bool | Kind::Int | Kind::Text | Kind::Array | Kind::StagedText(_) => Some(int),
         Kind::Float => Some(float),
         _ => None,
     }
@@ -2131,13 +2249,15 @@ impl<'h> Walk<'h, '_> {
         match op {
             I::Nop => {}
             I::LoadInt { dst, value } => {
-                let value = self.int(value.into());
-                self.write(frame, dst, value);
+                let known = self.int(value.into());
+                self.write(frame, dst, known);
+                self.state.consts[frame.base + dst.index()] = Some(ConstVal::Int(value.into()));
             }
             I::LoadNull { dst } => self.write(frame, dst, Known::bare(Kind::Null)),
             I::LoadBool { dst, value } => {
-                let value = self.constant(value);
-                self.write(frame, dst, value);
+                let known = self.constant(value);
+                self.write(frame, dst, known);
+                self.state.consts[frame.base + dst.index()] = Some(ConstVal::Bool(value));
             }
             I::LoadConst { dst, constant }
             | I::AssignConst {
@@ -2146,14 +2266,22 @@ impl<'h> Walk<'h, '_> {
             } => {
                 let value = self.constant_of(frame, constant)?;
                 self.write(frame, dst, value);
+                self.state.consts[frame.base + dst.index()] =
+                    Some(ConstVal::Const(frame.function, constant));
             }
             I::Move { dst, src } | I::Assign { local: dst, src } => {
                 let value = self.read(frame, src)?;
+                self.note_copied_array(frame, src, value.kind)?;
+                let hint = self.const_hint(frame, src, value.kind);
                 self.write(frame, dst, value);
+                self.state.consts[frame.base + dst.index()] = hint;
             }
             I::AssignTake { local, src } => {
                 let value = self.read(frame, src)?;
+                self.note_copied_array(frame, src, value.kind)?;
+                let hint = self.const_hint(frame, src, value.kind);
                 self.write(frame, local, value);
+                self.state.consts[frame.base + local.index()] = hint;
                 self.clear(frame, src);
             }
             I::Clear { reg } | I::UnsetLocal { local: reg } => self.clear(frame, reg),
@@ -2200,10 +2328,9 @@ impl<'h> Walk<'h, '_> {
                         let truth = self.truth(value)?;
                         self.bool(truth)
                     }
-                    (CastKind::Int, Kind::Int)
-                    | (CastKind::Float, Kind::Float)
-                    | (CastKind::String, Kind::Text) => value,
-                    (CastKind::Int, Kind::Text) => Known {
+                    (CastKind::Int, Kind::Int) | (CastKind::Float, Kind::Float) => value,
+                    (CastKind::String, kind) if kind.is_text() => value,
+                    (CastKind::Int, kind) if kind.is_text() => Known {
                         kind: Kind::Int,
                         word: Some(self.ask(Ask::Integer, [value])?),
                     },
@@ -2234,11 +2361,33 @@ impl<'h> Walk<'h, '_> {
                     Kind::Bool => TypeMask::BOOL,
                     Kind::Int => TypeMask::INT,
                     Kind::Float => TypeMask::FLOAT,
-                    Kind::Text => TypeMask::STRING,
+                    Kind::Text | Kind::StagedText(_) => TypeMask::STRING,
+                    Kind::Array => TypeMask::ARRAY,
                     _ => return refused,
                 };
                 let answer = self.constant(mask.contains(own));
                 self.write(frame, dst, answer);
+            }
+            I::BuiltinUnary {
+                op: BuiltinUnary::Count | BuiltinUnary::Sizeof,
+                dst,
+                src,
+            }
+            | I::NamespacedBuiltin {
+                op: BuiltinUnary::Count | BuiltinUnary::Sizeof,
+                dst,
+                src,
+            } => {
+                let array = self.read(frame, src)?;
+                if array.kind != Kind::Array {
+                    return refused;
+                }
+                let word = array.word.ok_or(Refused::Here)?;
+                let length = Known {
+                    kind: Kind::Int,
+                    word: Some(ArrayOp::Len.emit(&mut self.b, [word])),
+                };
+                self.write(frame, dst, length);
             }
             I::BuiltinUnary {
                 op: BuiltinUnary::Strlen,
@@ -2390,11 +2539,70 @@ impl<'h> Walk<'h, '_> {
                 let value = self.fetch(place)?;
                 self.write(frame, dst, value);
             }
+            I::FetchIndex {
+                dst,
+                base,
+                index,
+                mode,
+                ..
+            } => {
+                let arr = self.read(frame, base)?;
+                if arr.kind != Kind::Array {
+                    return refused;
+                }
+                let origin = self.array_origin_cell(frame, base).ok_or(Refused::Here)?;
+                let value =
+                    self.read_array_1d(frame, origin, arr.word.ok_or(Refused::Here)?, index, mode)?;
+                self.write(frame, dst, value);
+            }
+            I::Fetch { dst, path, mode } => {
+                let value = self.fetch_array_path(frame, path, mode)?;
+                self.write(frame, dst, value);
+            }
             I::IssetPath { dst, path } => {
-                let (place, _) = self.property(frame, path, None)?;
-                let kind = self.look(place)?.kind;
-                let answer = self.constant(!matches!(kind, Kind::Null | Kind::Empty));
+                let answer = match self.property(frame, path, None) {
+                    Ok((place, _)) => {
+                        let kind = self.look(place)?.kind;
+                        self.constant(!matches!(kind, Kind::Null | Kind::Empty))
+                    }
+                    Err(Refused::Here) => self.isset_array_path(frame, path)?,
+                    Err(e) => return Err(e),
+                };
                 self.write(frame, dst, answer);
+            }
+            I::AppendLocal { local, src } => {
+                let value = self.read(frame, src)?;
+                self.append_array(frame, ip, local, value, Some(src))?;
+            }
+            I::AssignPath { path, src } => {
+                let whole = &frame.body.paths[path.index()];
+                match (whole.base, whole.steps.as_slice()) {
+                    (PathBase::Register(local), &[Step::Index(key)]) => {
+                        let value = self.read(frame, src)?;
+                        self.write_array_1d(frame, ip, local, key, value, Some(src))?;
+                    }
+                    (PathBase::Register(local), &[Step::Append]) => {
+                        let value = self.read(frame, src)?;
+                        self.append_array(frame, ip, local, value, Some(src))?;
+                    }
+                    _ => return refused,
+                }
+            }
+            I::AssignPathFromLocal { path, src, dst } => {
+                let whole = &frame.body.paths[path.index()];
+                match (whole.base, whole.steps.as_slice()) {
+                    (PathBase::Register(local), &[Step::Index(key)]) => {
+                        let value = self.read(frame, src)?;
+                        self.write_array_1d(frame, ip, local, key, value, None)?;
+                        self.write(frame, dst, value);
+                    }
+                    (PathBase::Register(local), &[Step::Append]) => {
+                        let value = self.read(frame, src)?;
+                        self.append_array(frame, ip, local, value, None)?;
+                        self.write(frame, dst, value);
+                    }
+                    _ => return refused,
+                }
             }
             I::AssignProp {
                 object,
@@ -2407,10 +2615,38 @@ impl<'h> Walk<'h, '_> {
                 self.store(place, value)?;
             }
             I::AssignOpPath { op, dst, path, src } => {
-                let place = self.property(frame, path, None)?;
-                let (a, b) = (self.fetch(place.0)?, self.read(frame, src)?);
-                let result = self.binary(op, a, b)?;
-                let result = self.store(place, result)?;
+                if let Ok(place) = self.property(frame, path, None) {
+                    let (a, b) = (self.fetch(place.0)?, self.read(frame, src)?);
+                    let result = self.binary(op, a, b)?;
+                    let result = self.store(place, result)?;
+                    self.write(frame, dst, result);
+                } else {
+                    let whole = &frame.body.paths[path.index()];
+                    let (PathBase::Register(local), &[Step::Index(key)]) =
+                        (whole.base, whole.steps.as_slice())
+                    else {
+                        return refused;
+                    };
+                    let (origin, arr_word) = self.mutating_array(frame, local)?;
+                    let current =
+                        self.read_array_1d(frame, origin, arr_word, key, FetchMode::Read)?;
+                    let rhs = self.read(frame, src)?;
+                    let result = self.binary(op, current, rhs)?;
+                    self.write_array_1d(frame, ip, local, key, result, None)?;
+                    self.write(frame, dst, result);
+                }
+            }
+            I::IncDecPath { mode, dst, path } => {
+                let whole = &frame.body.paths[path.index()];
+                let (PathBase::Register(local), &[Step::Index(key)]) =
+                    (whole.base, whole.steps.as_slice())
+                else {
+                    return refused;
+                };
+                let (origin, arr_word) = self.mutating_array(frame, local)?;
+                let current = self.read_array_1d(frame, origin, arr_word, key, FetchMode::Read)?;
+                let (new, result) = self.step_by_one(current, mode)?;
+                self.write_array_1d(frame, ip, local, key, new, None)?;
                 self.write(frame, dst, result);
             }
             I::IncDecProp {
@@ -2444,7 +2680,9 @@ impl<'h> Walk<'h, '_> {
                 for argument in &frame.body.site_arguments[site.argument_range()] {
                     let (SiteArgument::Local(register) | SiteArgument::Value(register)) = *argument;
                     let value = self.read(frame, register)?;
-                    self.send(value)?;
+                    self.note_copied_array(frame, register, value.kind)?;
+                    let hint = self.const_hint(frame, register, value.kind);
+                    self.send_with_const(value, hint)?;
                 }
                 let taken = (site.receiver_taken && !site.this).then_some(site.receiver);
                 return Ok(match self.call(frame, (dst, result), taken)? {
@@ -2465,7 +2703,9 @@ impl<'h> Walk<'h, '_> {
                 for at in 0..count {
                     let register = Reg(args.0 + at);
                     let value = self.read(frame, register)?;
-                    self.send(value)?;
+                    self.note_copied_array(frame, register, value.kind)?;
+                    let hint = self.const_hint(frame, register, value.kind);
+                    self.send_with_const(value, hint)?;
                     if !by_copy {
                         self.clear(frame, register);
                     }
@@ -2486,20 +2726,27 @@ impl<'h> Walk<'h, '_> {
             }
             I::SendValue { src, .. } | I::SendLocal { local: src } => {
                 let value = self.read(frame, src)?;
-                self.send(value)?;
+                self.note_copied_array(frame, src, value.kind)?;
+                let hint = self.const_hint(frame, src, value.kind);
+                self.send_with_const(value, hint)?;
             }
             I::SendTake { src, .. } => {
                 let value = self.read(frame, src)?;
-                self.send(value)?;
+                self.note_copied_array(frame, src, value.kind)?;
+                let hint = self.const_hint(frame, src, value.kind);
+                self.send_with_const(value, hint)?;
                 self.clear(frame, src);
             }
             I::SendConst { constant } => {
                 let value = self.constant_of(frame, constant)?;
-                self.send(value)?;
+                self.send_with_const(value, Some(ConstVal::Const(frame.function, constant)))?;
             }
             I::SendPath { path } => {
-                let (place, _) = self.property(frame, path, None)?;
-                let value = self.fetch(place)?;
+                let value = match self.property(frame, path, None) {
+                    Ok((place, _)) => self.fetch(place)?,
+                    Err(Refused::Here) => self.fetch_array_path(frame, path, FetchMode::Read)?,
+                    Err(e) => return Err(e),
+                };
                 self.send(value)?;
             }
             I::Call { dst, result } => return self.call(frame, (dst, result), None),

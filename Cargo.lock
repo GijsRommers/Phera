@@ -3803,6 +3803,7 @@ dependencies = [
  "phera-aot",
  "phera-bytecode",
  "phera-value",
+ "smallvec",
 ]
 
 [[package]]

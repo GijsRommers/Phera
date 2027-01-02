@@ -1077,11 +1077,46 @@ pub struct Exit {
     pub work: usize,
     /// What a loop with calls wrote, for the VM to store.
     pub left: Option<loops::Left>,
+    /// Cache site to check again after releasing the borrowed register window.
+    pending_loop: Option<u16>,
     writes: u32,
     window: Window,
 }
 
 impl Exit {
+    pub fn needs_arrays(&self) -> bool {
+        self.pending_loop.is_some()
+    }
+
+    /// The region selector borrowed the VM's register window. Now that it
+    /// has released it the host can move array owners out of their registers.
+    /// Check the cache site, bytecode, and all entry guards before doing so.
+    pub fn run_with_arrays(
+        &mut self,
+        code: &Code,
+        ip: usize,
+        budget: usize,
+        name: &str,
+        host: &mut dyn loops::Host,
+    ) -> Option<()> {
+        let index = usize::from(self.pending_loop.take()?);
+        if budget == 0 || budget > u32::MAX as usize || !host.can_mutate_arrays() {
+            return None;
+        }
+        CACHE
+            .try_with(|cell| {
+                cell.try_borrow_mut().ok()?.as_mut()?.run_loop(
+                    self,
+                    index,
+                    (code, ip),
+                    host,
+                    budget,
+                    name,
+                )
+            })
+            .ok()?
+    }
+
     pub fn commit(mut self, store: impl FnMut(usize, Option<Value>)) {
         self.commit_in_place(store);
     }
@@ -1196,7 +1231,14 @@ impl Cache {
             let plan = Plan::inspect(code, ip, Some(resolve), &|site| method(site).map(|p| p.0))
                 .ok()
                 .filter(|p| p.loops && p.worth_compiling(false));
-            if let Some(host) = loops.filter(|_| snapshot.is_none())
+            let batch = plan.as_ref().is_some_and(|p| {
+                p.layout.append.is_some()
+                    || p.layout
+                        .method
+                        .is_some_and(|(_, m)| matches!(m.kind, MethodKind::Counter { .. }))
+            });
+            if !batch
+                && let Some(host) = loops.filter(|_| snapshot.is_none())
                 && self.compile_loop(index, (code, ip), host, (plan.is_some(), 0), name)
             {
                 return self.run_loop(exit, index, (code, ip), host, budget, name);
@@ -1324,37 +1366,46 @@ impl Cache {
         exit: &mut Exit,
         index: usize,
         (code, ip): (&Code, usize),
-        host: &dyn loops::Host,
+        host: &mut dyn loops::Host,
         budget: usize,
         name: &str,
     ) -> Option<()> {
-        let Made::Loop {
-            calls,
-            native,
-            versions,
-        } = &self.get(index, code, ip)?.made
-        else {
-            return None;
-        };
-        let versions = *versions;
-        let mut left = calls.run(native, host, ip, budget);
-        if left.is_none() {
-            // The kinds of the values have changed, or what is called.
-            let complete = calls.complete;
-            if versions >= loops::VERSIONS {
+        let mut retried = false;
+        let left = loop {
+            let Made::Loop {
+                calls,
+                native,
+                versions,
+            } = &self.get(index, code, ip)?.made
+            else {
+                return None;
+            };
+            if calls.mutates_arrays() && !host.can_mutate_arrays() {
+                exit.pending_loop = Some(index as u16);
+                return Some(());
+            }
+            if let Some(left) = calls.run(native, host, ip, budget) {
+                break left;
+            }
+            // Recheck the need for exclusive access on a new specialization.
+            if retried || *versions >= loops::VERSIONS {
                 self.miss(index);
                 return None;
             }
+            let next = (calls.complete, versions + 1);
             self.remove(index);
-            if self.compile_loop(index, (code, ip), host, (complete, versions + 1), name) {
-                let Made::Loop { calls, native, .. } = &self.get(index, code, ip)?.made else {
-                    return None;
-                };
-                left = calls.run(native, host, ip, budget);
+            if !self.compile_loop(index, (code, ip), host, next, name) {
+                return None;
             }
+            retried = true;
+        };
+        // A guard may fail after computing the key, before the first
+        // complete iteration. Commit the prefix and back off on repeats.
+        if left.work == 0 {
+            self.miss(index);
+        } else {
+            self.hit(index);
         }
-        let left = left?;
-        self.hit(index);
         if self.trace {
             eprintln!(
                 "jit exit loop {name} @{ip} -> {} work={}",
@@ -1379,7 +1430,7 @@ pub struct Request<'a> {
     pub name: &'a str,
     pub resolve: &'a dyn Fn(FunctionId) -> Option<Leaf>,
     /// For loops that call functions. Without it they are left to the VM.
-    pub loops: Option<&'a dyn loops::Host>,
+    pub loops: Option<&'a mut dyn loops::Host>,
 }
 
 /// What `PHERA_JIT` stands for when it is not set.
@@ -1412,7 +1463,7 @@ pub fn run(request: Request<'_>, property: impl Fn(I) -> Option<Value>) -> Optio
         |_, op, _| property(op).map(|v| (0, v)),
         |_, _| None,
     )?;
-    result.filter(|exit| exit.append.is_none())
+    result.filter(|exit| exit.append.is_none() && !exit.needs_arrays())
 }
 
 /// Native code crosses into Rust for each element of a `foreach`, and Tier 2

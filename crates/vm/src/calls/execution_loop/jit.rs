@@ -224,6 +224,8 @@ impl Machine<'_> {
             _ if frame.has_iterators() => return None,
             _ => None,
         };
+        let packaged_only = matches!(frame.kind(), CallKind::Closure | CallKind::Constructor);
+        let budget = YIELD_AFTER_STEPS.saturating_sub(self.work);
         let slots = self.registers.values(base, count);
         let function = self.code.function(frame.function);
         let request = phera_jit::Request {
@@ -240,9 +242,9 @@ impl Machine<'_> {
             slots: &slots,
             constants: &self.code.unit_cache(facts).constants,
             name: &function.name,
-            budget: YIELD_AFTER_STEPS.saturating_sub(self.work),
-            loops: Some(&loops::LoopHost {
-                machine: self,
+            budget,
+            loops: Some(&mut loops::LoopHost {
+                machine: loops::Access::Shared(self),
                 position,
             }),
         };
@@ -250,7 +252,7 @@ impl Machine<'_> {
         let exit = phera_jit::run_guarded(
             (dispatch, &mut result),
             request,
-            matches!(frame.kind(), CallKind::Closure | CallKind::Constructor),
+            packaged_only,
             |ip, op, slot| match op {
                 Instruction::InitStaticCall { .. } | Instruction::InitMethodCall { .. } => self
                     .jit_scalar_method(position, ip, op)
@@ -374,6 +376,23 @@ impl Machine<'_> {
                 })
             },
         )?;
+        if exit.needs_arrays() {
+            exit.run_with_arrays(
+                &facts.instructions,
+                position.ip,
+                budget,
+                &function.name,
+                &mut loops::LoopHost {
+                    machine: loops::Access::Exclusive(self),
+                    position,
+                },
+            )?;
+        }
+        // Even a miss at the first instruction returns every array borrowed
+        // from the frame, including a partial acquisition.
+        if let Some(left) = exit.left.take() {
+            self.store_loop(position, left);
+        }
         let (ip, work) = (exit.ip, exit.work);
         let exit_trace = exit.trace;
         let effect = exit.effect;
@@ -417,9 +436,6 @@ impl Machine<'_> {
                 .next = next;
         }
         let predicate = exit.predicate;
-        if let Some(left) = exit.left.take() {
-            self.store_loop(position, left);
-        }
         exit.commit_in_place(|r, v| *self.registers.slot_mut_at(base + r).unwrap() = v);
         // Release untaken inputs before a return or terminal VM effect.
         // Their temporary owners must not extend lifetimes or trigger COW.

@@ -175,6 +175,7 @@ mod tests {
         let result = native.invoke(&mut window, budget as u64, &slots);
         Exit {
             left: None,
+            pending_loop: None,
             predicate: false,
             counter: None,
             append: p.layout.append,

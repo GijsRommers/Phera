@@ -669,12 +669,14 @@ impl ClassTable {
     }
 
     /// The ids of the next new objects ([`phera_value::ObjectIds::upcoming`]).
+    #[cfg(feature = "runtime-jit")]
     pub(crate) fn next_ids(&self, ids: &mut [u64]) -> bool {
         self.recycled.is_empty() && self.ids.upcoming(ids)
     }
 
     /// An object that native code has made, with an id that is taken for it.
     /// Its class has no destructor.
+    #[cfg(feature = "runtime-jit")]
     pub(crate) fn materialize(
         &mut self,
         class: Rc<dyn phera_value::ClassHandle>,
