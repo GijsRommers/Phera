@@ -40,6 +40,7 @@ static KEYS: LazyLock<Mutex<HashMap<Box<str>, NameKey>>> = LazyLock::new(|| {
     Mutex::new(keys)
 });
 static PROP_KEYS: LazyLock<Mutex<HashMap<Box<str>, PropKey>>> = LazyLock::new(Mutex::default);
+static PATHS: LazyLock<Mutex<HashMap<Box<str>, u32>>> = LazyLock::new(Mutex::default);
 const KEY_SELF: NameKey = NameKey(0);
 const KEY_STATIC: NameKey = NameKey(1);
 const KEY_PARENT: NameKey = NameKey(2);
@@ -92,6 +93,24 @@ pub fn prop_keys<'a>(names: impl IntoIterator<Item = &'a str>) -> Arc<[PropKey]>
         .into_iter()
         .map(|name| number_prop(&mut keys, name))
         .collect()
+}
+
+/// The number of the file `path`, given when one is compiled from it first.
+pub(crate) fn path_number(path: &str) -> u32 {
+    let mut paths = PATHS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(number) = paths.get(path) {
+        return *number;
+    }
+    // Four billion paths would not fit in memory first.
+    let next = paths.len() as u32;
+    paths.insert(path.into(), next);
+    next
+}
+
+/// The number of `path`, if a file was compiled from it.
+pub fn known_path_number(path: &str) -> Option<u32> {
+    let paths = PATHS.lock().unwrap_or_else(PoisonError::into_inner);
+    paths.get(path).copied()
 }
 
 fn number(keys: &mut HashMap<Box<str>, NameKey>, lowercase: &str) -> NameKey {

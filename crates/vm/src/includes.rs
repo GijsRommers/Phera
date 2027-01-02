@@ -40,10 +40,11 @@ impl Vm {
             return Ok(false);
         };
         let spelling = path_spelling(name.as_bytes());
-        if name.as_bytes().contains(&0) || !Path::new(&spelling).is_absolute() {
+        if !Path::new(&spelling).is_absolute() {
             return Ok(false);
         }
         let policy = self.include_state.policy;
+        // No file has a path with a NUL byte, so the worker has none either.
         let load = loader.load_include(IncludeLookup::Absolute(&spelling), policy);
         let IncludeLoad::Cached(unit) = load else {
             return Ok(false);
@@ -127,11 +128,11 @@ impl Vm {
         unit: std::sync::Arc<phera_bytecode::CompiledUnit>,
         kind: IncludeKind,
     ) -> Result<(), NativeError> {
-        if loads_once(kind) && self.include_state.contains(&unit.file) {
+        let is_new = self.include_state.record(&unit);
+        if loads_once(kind) && !is_new {
             self.set(destination, Value::Bool(true));
             return Ok(());
         }
-        self.include_state.record(&unit);
         self.enter_scoped_unit(unit, Some(destination))
     }
 }

@@ -23,9 +23,9 @@ use crate::classes::Class;
 /// lookup loads those from their source even when no autoloader is
 /// registered, so a caller that answers "no class" without running any PHP
 /// code must ask this first.
-pub(crate) fn is_bundled_class_name(name: &str) -> bool {
+pub(crate) fn is_bundled_class_name(name: &[u8]) -> bool {
     name.get(..6)
-        .is_some_and(|head| head.eq_ignore_ascii_case("phera\\"))
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"phera\\"))
 }
 
 impl Vm {
@@ -35,7 +35,7 @@ impl Vm {
         name: &str,
     ) -> Result<Option<Rc<Class>>, NativeError> {
         let lowercase = name.to_ascii_lowercase();
-        if !is_bundled_class_name(name) {
+        if !is_bundled_class_name(name.as_bytes()) {
             return Ok(None);
         }
         let Some(source) = self.registry.bundled_source(&lowercase) else {
@@ -46,7 +46,7 @@ impl Vm {
         };
         // Its own declaration may look the name up again (a parent that is
         // missing): that lookup goes on to the autoloaders.
-        let guard = format!("bundled {lowercase}");
+        let guard = phera_value::PhpString::from(format!("bundled {lowercase}"));
         if !self.autoload.active.insert(&guard) {
             return Ok(None);
         }

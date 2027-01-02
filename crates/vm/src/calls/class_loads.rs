@@ -25,7 +25,7 @@
 
 use phera_bytecode::Reg;
 use phera_extension_api::NativeError;
-use phera_value::Value;
+use phera_value::{PhpString, Value};
 
 use crate::Vm;
 use crate::autoload::{ClassMiss, RequiredDeclaration};
@@ -37,6 +37,8 @@ use crate::calls::native_loops::{Kind, NativeLoop};
 pub(super) struct ClassLoad {
     /// What the instruction that needs the class unwound with.
     miss: ClassMiss,
+    /// The name that the autoloaders are given.
+    name: PhpString,
     /// The place in the live list of the next autoloader.
     next: usize,
     /// The entry in `Autoloaders::declaring` of the class declaration that
@@ -67,20 +69,23 @@ impl Vm {
             && !self.destructors_due()
             && !self.native_loop_waits();
         if !at_rest
-            || !self.asks_autoloaders(name)
-            || crate::bundled_classes::is_bundled_class_name(name)
+            || !self.asks_autoloaders(&name)
+            || crate::bundled_classes::is_bundled_class_name(&name)
             || self.call_stack.nests_too_deep(&self.code)
         {
             return Err(error);
         }
-        let first = self.autoload.callbacks.iter().flatten().next();
-        let Some(loader) =
-            first.filter(|loader| self.callback_runs_on_the_frame_stack(&loader.callee))
+        let callbacks = self.autoload.callbacks.iter();
+        let first = callbacks
+            .enumerate()
+            .find_map(|(position, loader)| Some((position, loader.as_ref()?)));
+        let Some((position, loader)) =
+            first.filter(|(_, loader)| self.callback_runs_on_the_frame_stack(&loader.callee))
         else {
             return Err(error);
         };
         let callee = loader.callee.clone();
-        if !self.autoload.active.insert(name) {
+        if !self.autoload.active.insert(&name) {
             return Err(error);
         }
         let mut miss = ClassMiss::take(error)?;
@@ -89,19 +94,26 @@ impl Vm {
         self.call_stack.native_loops.push(NativeLoop {
             load: Some(Box::new(ClassLoad {
                 miss,
-                next: 0,
+                name: name.clone(),
+                next: position + 1,
                 declaring,
                 waits: false,
             })),
             // A load has no result: the instruction that needs it runs again.
             ..NativeLoop::new(depth, Reg(0), Kind::Load, callee)
         });
-        self.call_next_loader()
+        self.enter_loader(name)
     }
 
-    /// Goes on with the innermost load: an autoloader has returned, or none
-    /// was called yet. The list is read again each time, so that a loader
-    /// can add and remove others.
+    /// Enters the autoloader of the innermost load, which runs as an ordinary
+    /// frame.
+    fn enter_loader(&mut self, name: PhpString) -> Result<(), NativeError> {
+        self.enter_loop_callback_with(&mut [Value::from(name)])
+            .map_err(|error| self.end_failed_loop(error))
+    }
+
+    /// Goes on with the innermost load: an autoloader has returned. The list
+    /// is read again each time, so that a loader can add and remove others.
     #[inline(never)]
     pub(super) fn call_next_loader(&mut self) -> Result<(), NativeError> {
         loop {
@@ -111,9 +123,9 @@ impl Vm {
             let Some(load) = &mut state.load else {
                 return Err(internal_error!("class load"));
             };
-            let name = load.miss.loaded_name();
             // Not `get`, which takes a backslash off: `\\Invoice` names no class.
-            let declared = load.next > 0 && self.classes.get_unqualified(name.as_bytes()).is_some();
+            let declared = self.classes.last_declared_is(&load.name)
+                || self.classes.get_unqualified(&load.name).is_some();
             let slot = self.autoload.callbacks.get(load.next);
             let Some(slot) = slot.filter(|_| !declared) else {
                 return self.finish_class_load(declared);
@@ -122,7 +134,7 @@ impl Vm {
             let Some(loader) = slot else {
                 continue;
             };
-            let name = Value::from(name);
+            let name = load.name.clone();
             let callee = loader.callee.clone();
             state.origin = callee.argument_binding.origin(ArgumentOrigin::Callback);
             load.waits = !matches!(callback_function(&callee),
@@ -132,9 +144,7 @@ impl Vm {
             if load.waits {
                 return Ok(());
             }
-            return self
-                .enter_loop_callback_with(&mut [name])
-                .map_err(|error| self.end_failed_loop(error));
+            return self.enter_loader(name);
         }
     }
 
@@ -156,7 +166,7 @@ impl Vm {
                 callee,
                 load: Some(load),
                 ..
-            }) => (callee.clone(), Value::from(load.miss.loaded_name())),
+            }) => (callee.clone(), Value::from(load.name.clone())),
             _ => return Err(internal_error!("class load")),
         };
         match self.invoke_resolved_callable(callee, [name]).await {
@@ -168,17 +178,22 @@ impl Vm {
     /// The class is there, or no autoloader is left: the instruction that
     /// needs it runs again, or fails.
     fn finish_class_load(&mut self, declared: bool) -> Result<(), NativeError> {
-        let state = self.call_stack.native_loops.pop();
-        let Some(load) = state.and_then(|state| state.load) else {
+        let loops = &mut self.call_stack.native_loops;
+        let load = loops.last_mut().and_then(|state| state.load.take());
+        // In its place: the state is large, and nothing else of it is wanted.
+        loops.truncate(loops.len().saturating_sub(1));
+        let Some(load) = load else {
             return Err(internal_error!("class load"));
         };
         let ClassLoad {
-            miss, declaring, ..
+            miss,
+            name,
+            declaring,
+            ..
         } = *load;
-        let name = miss.loaded_name();
-        self.autoload.active.remove(name);
+        self.autoload.active.remove(&name);
         let result = if declared {
-            self.note_autoload(name);
+            self.note_autoload(&name);
             self.repeat_class_fetch()
         } else {
             Err(miss.error())
@@ -194,7 +209,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(super) fn abandon_class_load(&mut self, load: &ClassLoad) -> Option<RequiredDeclaration> {
-        self.autoload.active.remove(load.miss.loaded_name());
+        self.autoload.active.remove(&load.name);
         self.take_declaration(load.declaring?)
     }
 }

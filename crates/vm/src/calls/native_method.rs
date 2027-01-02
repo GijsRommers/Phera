@@ -31,7 +31,7 @@ impl Vm {
                         Ok(miss) => miss,
                         Err(error) => break Err(error),
                     };
-                    match Box::pin(self.lookup_class_from(&miss.name, Some((&name, &arguments))))
+                    match Box::pin(self.lookup_class_from(&miss.name(), Some((&name, &arguments))))
                         .await
                     {
                         Ok(Some(_)) => {}

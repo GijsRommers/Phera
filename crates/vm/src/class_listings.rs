@@ -117,7 +117,7 @@ impl Vm {
                             Err(error) => {
                                 let miss = crate::autoload::ClassMiss::take(error)?;
                                 if self
-                                    .lookup_class_from(&miss.name, Some(origin))
+                                    .lookup_class_from(&miss.name(), Some(origin))
                                     .await?
                                     .is_none()
                                 {

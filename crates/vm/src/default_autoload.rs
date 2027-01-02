@@ -23,7 +23,7 @@ impl Vm {
             let Ok(unit) = self.load_include(candidate.as_bytes()).await? else {
                 continue;
             };
-            if self.include_state.contains(&unit.file) {
+            if self.include_state.contains(&unit) {
                 continue;
             }
             self.include_state.record(&unit);

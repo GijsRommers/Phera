@@ -371,6 +371,50 @@ async fn one_class_below_different_parents_is_a_class_of_its_own() {
     .await;
 }
 
+/// One file declares its class below another parent, next to an `eval()` or
+/// not at all, and its methods keep to the class of the request.
+#[tokio::test]
+async fn methods_belong_to_the_class_of_this_request() {
+    let dir = site(
+        "class First { private $s = 'first'; function load($f) { return include $f; } }
+         class Second { private $s = 'second'; function load($f) { return include $f; } }",
+        "if ($n === 2) eval('class Moved { function at() { return __CLASS__; } }');
+         require __DIR__.\"/base$n.php\"; require __DIR__.'/late.php'; require_once __DIR__.'/./late.php';
+         if ($n === 3) { eval('function other() { return new class { private $h = 9; function at() { return $this->h; } }; }'); }
+         echo $n === 2 ? (new Moved)->at() : '', $n === 3 ? other()->at() : '', ' ';
+         for ($i = 0; $i < 3; $i++) echo (new Leaf)->go($i), ' ';
+         echo $n === 3 ? pick() : (new Pick)->pick(), ' ';
+         $scoped = __DIR__.'/scoped.php';
+         echo $n === 2 ? (include $scoped) : (new ($n === 1 ? 'First' : 'Second'))->load($scoped), ' ';
+         echo (new Second)->load($scoped), ' ', count(get_included_files());",
+        &[
+            ("base1.php", "class Base { private $own = 'A'; protected function up() { return $this->own; } }"),
+            ("base2.php", "class Base { protected $own = 'B'; private static $c = 0;
+                protected function up() { return $this->own.++self::$c; } }"),
+            ("base3.php", "trait Ups { private $own = 'T'; protected function up() { return $this->own.self::class; } }
+                class Base { use Ups; }"),
+            ("late.php", "class Leaf extends Base { private $v = 'v'; private static $made = 0;
+                    public $twice { get => $this->v.$this->v.self::$made; }
+                    function go($i) { self::$made++; $sum = 0;
+                        for ($j = 0; $j < 300; $j++) $sum += $this->step($j);
+                        return parent::up().$this->twice.(fn() => $this->v)().$sum; }
+                    private function step($j) { return $j & 1; } }
+                if ($n !== 3) { class Pick { private $p = 'picked'; function pick() { return $this->p; } } }
+                else { function pick() { return isset($this) ? 'this' : 'function'; } }"),
+            ("scoped.php", "return isset($this) ? $this->s.self::class : 'none';"),
+        ],
+    );
+    check(
+        &dir,
+        [
+            " Avv1v150 Avv2v150 Avv3v150 picked firstFirst secondSecond 12",
+            "Moved B1vv1v150 B2vv2v150 B3vv3v150 picked none secondSecond 12",
+            "9 TBasevv1v150 TBasevv2v150 TBasevv3v150 function secondSecond secondSecond 12",
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn an_edited_file_takes_its_old_answers_with_it() {
     let dir = site(

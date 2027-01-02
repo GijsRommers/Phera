@@ -20,9 +20,8 @@ impl Vm {
             let declaration = &unit.classes[index.index()];
             if declaration.interfaces.is_empty()
                 && declaration.parent.is_none_or(|parent| {
-                    self.classes
-                        .get(&unit.symbols[parent.index()].written)
-                        .is_some()
+                    let parent = self.code.unit_symbol_key(unit_first, parent);
+                    self.classes.by_key(parent).is_some()
                 })
             {
                 if self
@@ -123,7 +122,8 @@ impl Vm {
                     publication: PendingPublication::RetryLink.into(),
                 }));
             }
-            Reuse::Missing(error) => {
+            Reuse::Missing(written, kind) => {
+                let error = Self::class_miss(written, kind);
                 return Err(super::declaration_errors::link_failure(unit, index, error));
             }
             Reuse::Link => {}
@@ -207,21 +207,22 @@ impl Vm {
     /// make the same lookups and miss at that name, so the miss is raised
     /// here, as linking raises it: the autoloader declares the name, and the
     /// declaration then finds the entry usable.
-    fn reusable_entry(
+    fn reusable_entry<'a>(
         &self,
-        unit: &Arc<CompiledUnit>,
+        unit: &'a Arc<CompiledUnit>,
         unit_first: FunctionIndex,
         index: ClassId,
-    ) -> Reuse {
+    ) -> Reuse<'a> {
         let declaration = &unit.classes[index.index()];
         let missing = std::cell::Cell::new(None);
         let found = self
             .classes
             .worker()
             .find_entry(unit, index.index() as u32, |entry| {
-                let mut waits = false;
+                let (mut waits, mut absent) = (false, false);
                 for (key, number) in &entry.dependencies {
                     let now = self.classes.resolve_number(*key);
+                    absent |= number.is_none();
                     if now == *number {
                         continue;
                     }
@@ -242,11 +243,11 @@ impl Vm {
                         let now = self.classes.by_number(held.index.number());
                         now.is_some_and(|now| Rc::ptr_eq(now, held))
                     })
-                    && !self.inherits_from_pending_type(&entry.dependencies)
+                    && !(absent && self.inherits_from_pending_type(&entry.dependencies))
             });
         match (found, missing.take()) {
             (Some(entry), _) => Reuse::Entry(entry),
-            (None, Some((written, kind))) => Reuse::Missing(Self::class_miss(written, kind)),
+            (None, Some((written, kind))) => Reuse::Missing(written, kind),
             (None, None) => Reuse::Link,
         }
     }
@@ -752,11 +753,12 @@ fn required_constructor(parent: Option<&Class>) -> Option<&Rc<Method>> {
 }
 
 /// What [`Vm::reusable_entry`] found for a declaration.
-enum Reuse {
+enum Reuse<'a> {
     /// A class another request linked, usable as it is.
     Entry(Rc<super::worker_classes::EntryFacts>),
-    /// Linking would miss this parent, interface or trait.
-    Missing(NativeError),
+    /// Linking would miss this parent, interface or trait: its name as
+    /// written and its kind.
+    Missing(&'a str, &'static str),
     /// The class must be linked.
     Link,
 }
