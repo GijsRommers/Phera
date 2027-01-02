@@ -15,6 +15,7 @@ undocumented_unsafe_blocks = "deny"
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 phera-bytecode.workspace = true
 phera-value.workspace = true
+smallvec.workspace = true
 cranelift-codegen = { version = "=0.139.1", default-features = false, features = ["std", "host-arch"] }
 cranelift-frontend = "=0.139.1"
 cranelift-module = "=0.139.1"

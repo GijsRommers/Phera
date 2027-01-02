@@ -94,7 +94,7 @@ declared properties. Values are kept by object and slot, so two names for one
 object see each other's writes. A check that fails inside a call leaves the
 loop as it was before the outermost call, with the calls before it finished,
 and the VM makes that call from the start. The compiler knows one kind for each
-value (null, boolean, integer, float, string or an object of the loop). When the kinds
+value (null, boolean, integer, float, string, array or an object of the loop). When the kinds
 differ at entry the body is compiled again, at most eight times. Every entry
 proves which registers hold the same object, which function each call reaches
 from its scope, and the slot, type and visibility of each property. The body
@@ -109,9 +109,26 @@ An object that only the variables of the loop hold, as in
 can stop. Otherwise the loop stays in the VM, because the object could go in
 the middle of it.
 
-A string in such a loop is one that was there at entry: a constant, or in a
-register or property. The entry takes one handle on each, native code passes on
-where it is and counts nothing, and the VM gets a handle for every place that
+An array in a register or declared property can supply elements to a loop
+([helpers](src/loops/array.rs), [lowering](src/loops/build/arrays.rs)).
+A sample selects the type to try. Each read checks the key and the actual
+type. For `$items[$i]->key` the entry resolves the property in the caller's
+scope and each read checks the class, lazy state and slot. The loop stays
+with the VM if it could also write a property through an alias.
+
+The VM lends writable local arrays after all entry guards pass. Each write
+checks the target before separating a shared array. A guard miss returns all
+owners and resumes at the failed instruction with earlier writes intact.
+The VM handles references, overwrites that could run a destructor, copies
+of a writable local and writes inside a call that might need to be replayed.
+A loop already fused into an array operation by Tier 2 stays there.
+
+Strings and other counted elements use up to eight temporary slots. A slot
+is available again only when neither a register nor a pending call needs
+it. None survives a backedge. A string already present at entry can also
+come from a constant, a register or a property. The entry takes one handle
+on each. Native code passes on
+its address and the VM gets a handle for every place that
 holds a string where the loop stops ([`text`](src/loops/text.rs)). The loop can
 compare two strings, ask for the length, the truth or the integer value, and
 use the built-in functions for that in a namespace once their guards have run.

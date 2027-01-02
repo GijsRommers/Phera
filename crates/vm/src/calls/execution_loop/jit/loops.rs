@@ -1,12 +1,12 @@
 //! What native loops with calls ask the VM, and storing what they wrote.
 
 use phera_bytecode::{
-    ClassKind, ConstId, Function, Instruction, PathId, Reg, Step, TypeMask, Visibility,
+    ClassKind, ConstId, Function, Instruction, NameId, PathId, Reg, Step, TypeMask, Visibility,
 };
 use phera_jit::loops::{
     Callee, Caller, ClassOf, Host, Left, New, Property, Reached, Source, Survivor,
 };
-use phera_value::{Object, Shared, Value};
+use phera_value::{Object, PhpArray, Shared, Value};
 use std::rc::Rc;
 
 use super::super::{CallKind, Machine, Position};
@@ -18,8 +18,25 @@ use crate::unit_caches::{PropSite, SiteRecord};
 
 /// The VM at the start of a round of the loop at `position`.
 pub(super) struct LoopHost<'m, 'v> {
-    pub machine: &'m Machine<'v>,
+    pub machine: Access<'m, 'v>,
     pub position: Position,
+}
+
+/// Region selection borrows the register window. Once it is released the
+/// same guards can run with exclusive access to the local array registers.
+pub(super) enum Access<'m, 'v> {
+    Shared(&'m Machine<'v>),
+    Exclusive(&'m mut Machine<'v>),
+}
+
+impl<'v> std::ops::Deref for Access<'_, 'v> {
+    type Target = Machine<'v>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(m) => m,
+            Self::Exclusive(m) => m,
+        }
+    }
 }
 
 impl LoopHost<'_, '_> {
@@ -34,9 +51,12 @@ impl LoopHost<'_, '_> {
     }
 
     /// The class that `new` names at `ip` of `caller`.
-    fn new_class(&self, caller: Caller<'_>, ip: usize) -> Option<&Rc<Class>> {
+    fn new_class<'m>(
+        machine: &'m Machine<'_>,
+        caller: Caller<'_>,
+        ip: usize,
+    ) -> Option<&'m Rc<Class>> {
         use phera_bytecode::name_keys::{key_self, key_static};
-        let machine = self.machine;
         let function = FunctionIndex(caller.function);
         let Instruction::New { class: symbol } = *machine.code.instructions(function).get(ip)?
         else {
@@ -119,7 +139,7 @@ impl Host for LoopHost<'_, '_> {
         ip: usize,
         receiver: Option<ClassOf<'_>>,
     ) -> Option<Reached> {
-        let machine = self.machine;
+        let machine = &*self.machine;
         let named = |function, method| {
             let class = class_of(receiver?)?;
             Machine::named_method_on(machine.code, machine.classes, function, method, class)
@@ -160,7 +180,7 @@ impl Host for LoopHost<'_, '_> {
     }
 
     fn made_by(&self, caller: Caller<'_>, ip: usize) -> Option<New<'_>> {
-        let class = self.new_class(caller, ip)?;
+        let class = Self::new_class(&self.machine, caller, ip)?;
         if !is_plain(class) || class.is_abstract {
             return None;
         }
@@ -206,9 +226,9 @@ impl Host for LoopHost<'_, '_> {
             )
     }
 
-    fn only_counts(&self, ip: usize) -> bool {
+    fn has_loop_kernel(&self, ip: usize) -> bool {
         let function = self.position.frame.function;
-        self.machine.code.counts_at_once(function, ip)
+        self.machine.code.has_loop_kernel(function, ip)
     }
 
     fn takes(
@@ -218,7 +238,7 @@ impl Host for LoopHost<'_, '_> {
         class: ClassOf<'_>,
         called: Option<ClassOf<'_>>,
     ) -> bool {
-        let machine = self.machine;
+        let machine = &*self.machine;
         let function = FunctionIndex(function);
         let body = machine.code.function(function);
         let declared = match parameter {
@@ -278,7 +298,7 @@ impl Host for LoopHost<'_, '_> {
     }
 
     fn property(&self, function: u32, path: PathId, class: ClassOf<'_>) -> Option<Property> {
-        let machine = self.machine;
+        let machine = &*self.machine;
         let function = FunctionIndex(function);
         let facts = machine.code.facts(function);
         let scope = facts.class();
@@ -300,11 +320,33 @@ impl Host for LoopHost<'_, '_> {
             });
         }
         let body = machine.code.function(function);
-        let [Step::Property(name)] = body.paths.get(path.index())?.steps.as_slice() else {
+        let [Step::Property(name), ..] = body.paths.get(path.index())?.steps.as_slice() else {
             return None;
         };
+        self.property_named(function.0, *name, class)
+    }
+
+    fn can_mutate_arrays(&self) -> bool {
+        matches!(self.machine, Access::Exclusive(_))
+    }
+
+    fn take_array(&mut self, register: Reg) -> Option<Shared<PhpArray>> {
+        let Access::Exclusive(machine) = &mut self.machine else {
+            return None;
+        };
+        let at = self.position.frame.base() + register.index();
+        let Value::Array(array) = machine.registers.slot_mut_at(at)?.as_mut()? else {
+            return None;
+        };
+        Some(std::mem::replace(array, PhpArray::empty_rc()))
+    }
+
+    fn property_named(&self, function: u32, name: NameId, class: ClassOf<'_>) -> Option<Property> {
+        let machine = &*self.machine;
+        let function = FunctionIndex(function);
+        let scope = machine.code.facts(function).class();
         let table = class_of(class)?.property_table();
-        let property = table.resolve(machine.code.unit_prop_key(function, *name), scope)?;
+        let property = table.resolve(machine.code.unit_prop_key(function, name), scope)?;
         if !property.visible_to(scope, machine.classes) || !property.is_plain_readable() {
             return None;
         }
@@ -320,6 +362,10 @@ impl Host for LoopHost<'_, '_> {
             takes: property.is_plain_writable().then_some(takes),
             first: first.then_some(takes),
         })
+    }
+
+    fn has_lazy_objects(&self) -> bool {
+        self.machine.classes.has_lazy_objects
     }
 }
 

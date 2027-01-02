@@ -1712,16 +1712,32 @@ impl CodeTable {
         }
     }
 
-    /// Whether Tier 2 has the result of the loop of `function` at the bytecode
-    /// `ip` without going round. False if it has not looked at it yet.
+    /// A counter or array kernel handles the whole loop in Tier 2. Prefer it
+    /// over native code that would call Rust for each individual operation.
     #[cfg(all(
         feature = "runtime-jit",
         target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    pub(crate) fn counts_at_once(&self, function: FunctionIndex, ip: usize) -> bool {
+    pub(crate) fn has_loop_kernel(&self, function: FunctionIndex, ip: usize) -> bool {
         match self.fast_tier.borrow().get(function.index()) {
-            Some(crate::fast_tier::FastEntry::Compiled(fast)) => fast.counts_at_once(ip),
+            Some(crate::fast_tier::FastEntry::Compiled(fast)) => {
+                use crate::fast_tier::Op;
+                fast.counts_at_once(ip)
+                    || fast
+                        .bc_to_fast
+                        .get(ip)
+                        .and_then(|&at| fast.ops.get(usize::from(at)))
+                        .is_some_and(|op| {
+                            matches!(
+                                op.op,
+                                Op::ArrAddFromArrLoop
+                                    | Op::ArrSetRegStepLoop
+                                    | Op::Arr2DMulAddLoop
+                                    | Op::ArrUnsetStepLoop
+                            )
+                        })
+            }
             _ => false,
         }
     }

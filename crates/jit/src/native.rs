@@ -94,10 +94,12 @@ impl LoopCode {
         // Every LoopCode comes from compile, which gives it this signature.
         // `emit` addresses nothing but `words`, at offsets below WORDS. The
         // words for strings are addresses of values that the caller holds and
-        // does not change during this call. `Texts::place` has exposed them, so
-        // a reference may be made of each again. `emit` only passes them on, to
-        // the functions of `loops::text`, which take a reference to one each
-        // and keep none.
+        // does not change during this call (`Texts::place` exposes shared
+        // provenance). The words for arrays and staged element slots are
+        // addresses of caller-owned `Shared<PhpArray>` and `Value` slots
+        // (`Arrays::place` exposes mutable provenance), disjoint from `words`
+        // and from each other, accessed sequentially only by the safe helpers
+        // of `loops::text` and `loops::array`, which retain no pointers.
         // SAFETY: signature is Entry's exact ABI, the borrowed owner keeps the code mapped and no address is kept.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         entry(words.as_mut_ptr(), budget)
